@@ -20,9 +20,8 @@ enum IbaOp { IBA_CHECK=0, IBA_AUDIO, IBA_FILE, IBA_CONNECT, IBA_START,
 struct IbaState {
  int ready, stopping, failed, deck_ready;
  int sent[9], result[9]; unsigned handles[9]; long issued_at[9];
- IbaState():ready(0),stopping(0),failed(0),deck_ready(0) {
-  for(int i=0;i<9;++i){sent[i]=result[i]=0;handles[i]=0;issued_at[i]=0;}
- }
+ /* Keep this an aggregate: the CIC plugin loader does not execute static
+  * constructors. Value-initialize local instances with IbaState(). */
  int owns_resources() const {
   if(sent[IBA_CONNECT] && result[IBA_CONNECT]!=-1 && result[IBA_DISCONNECT]!=1)return 1;
   return sent[IBA_AUDIO] && result[IBA_AUDIO]!=-1 && result[IBA_RELEASE]!=1;

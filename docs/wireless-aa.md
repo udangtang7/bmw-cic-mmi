@@ -26,3 +26,51 @@ cc -std=c99 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror -pedantic -pthread \
 ```
 
 The local socket-pair test covers empty receive timeout, split reads, complete transmission under partial writes, bounded backpressure, EOF, no SIGPIPE on a closed peer, and rejection of datagram sockets. It is **not** a wireless AA, QNX or automotive integration test. The sender returns a fatal error on a partially sent frame that times out; callers must end that session rather than retry its bytes. The socket belongs to the caller and must be closed after use. This milestone deliberately has no firmware or installer changes.
+
+## Legacy Bluetooth handoff proof of concept
+
+`aa_wl_bootstrap.c` implements the legacy AA wireless RFCOMM message exchange,
+independently of the radio implementation. It sends a start request naming the
+AP's private IPv4 address and projection port, answers a phone's Wi-Fi info
+request with WPA2 credentials, and waits for explicit successful start and
+connect statuses. Its result is only evidence that the protocol messages were
+accepted, not that a phone actually joined Wi-Fi or established a GAL session.
+
+Integration contract:
+
+- A separate BT provider must advertise the AA SDP service UUID
+  `4de17a00-52cb-11e6-bdf4-0800200c9a66` and deliver an authenticated RFCOMM
+  byte stream from an explicitly authorized peer.
+- Start the secured AP, DHCP and projection listener before calling
+  `aa_wl_begin`. The caller supplies real SSID, BSSID, WPA2 PSK and endpoint.
+  Do not log or persist the credentials unnecessarily.
+- Feed arbitrary stream chunks to `aa_wl_feed`, using monotonic millisecond
+  timestamps. Call `aa_wl_tick` even when no data arrives. Stop the exchange
+  on any error or short write; clear the context before reuse. No credentials
+  are retained by the context after success/failure.
+- Only a subsequently verified, authorized projection connection can be
+  handed to the AA session transport. The Bluetooth handoff and TCP adapter
+  are not wired into the production AAPlugin or installer.
+- Modern phone compatibility is not established: newer AA version
+  negotiation, keepalives and other message types are intentionally not
+  implemented. An unexpected message fails closed rather than pretending
+  that wireless projection succeeded.
+
+Protocol references (independent implementation of message layout):
+https://github.com/aa-proxy/aa-proxy-rs and
+https://github.com/open-android-auto/open-android-auto.
+
+Host test:
+
+```sh
+cc -std=c99 -Wall -Wextra -Werror -pedantic -Iaa/src/libcicaa \
+  aa/src/libcicaa/aa_wl_bootstrap.c aa/tests/test_aa_wl_bootstrap.c \
+  -o /tmp/test_aa_wl_bootstrap
+/tmp/test_aa_wl_bootstrap
+```
+
+This tests exact legacy wire fixtures, fragmented and coalesced frames,
+authorization/configuration, malformed data, rejected phone statuses,
+timeouts and callback failures. It does not test Bluetooth, Wi-Fi, or
+a real phone. The module can also be compiled to an SH4 object without
+QNX SDK headers; an SH4 Linux object is not a QNX loadable binary.

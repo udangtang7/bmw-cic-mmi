@@ -19,7 +19,7 @@ def limits():
     resource.setrlimit(resource.RLIMIT_NOFILE, (128, 128))
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 
-def launch(lock, data, attempts=1, hold=False, prov=provider, aa=client):
+def launch(lock, data, attempts=1, hold=False, prov=provider, aa=client, cfg=config):
     src, sink = socket.socketpair()
     try:
         # Seed fixtures are deliberately deterministic; never used on hardware.
@@ -29,7 +29,7 @@ def launch(lock, data, attempts=1, hold=False, prov=provider, aa=client):
         if hold:
             env["CIC_TEST_HOLD_USB"] = "1"
         return subprocess.Popen(
-            [supervisor, prov, aa, str(lock), str(src.fileno()), str(attempts), *config],
+            [supervisor, prov, aa, str(lock), str(src.fileno()), str(attempts), *cfg],
             pass_fds=(src.fileno(),), preexec_fn=limits, env=env,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     finally:
@@ -79,6 +79,19 @@ with tempfile.TemporaryDirectory() as root:
     assert "test entropy marker: 21" in out and "test entropy marker: 22" in out, out
     assert not locked(lock, 0) and not locked(lock, 1)
     print("supervisor: two sequential sessions; fresh entropy and cleanup verified")
+    # No manual MAC addresses: protected single SSP bond and per-session station binding.
+    bonds = Path(root) / "paired"
+    bonds.mkdir(mode=0o700)
+    bond = bonds / "bt_bonds.txt"
+    bond.write_text("01:00:00:00:00:00 " + "34"*16 + " 8\n")
+    bond.chmod(0o600)
+    auto_cfg = ["paired", "auto", *config[2:6], str(bonds), config[7]]
+    rc, out, err = collect(launch(lock, seed(28), cfg=auto_cfg))
+    assert rc == 0 and "AA IPC client: bootstrap confirmed" in out, (rc,out,err)
+    bond.chmod(0o644)
+    rc, out, err = collect(launch(lock, seed(29), cfg=auto_cfg))
+    assert rc == 1 and not out, (rc,out,err)
+    print("supervisor: paired/auto mode succeeds with protected authenticated bond; insecure store refused")
     # Incomplete entropy must fail before spawning any provider/client.
     rc, out, err = collect(launch(lock, b"short", attempts=2))
     assert rc == 1 and not out, (rc, out, err)

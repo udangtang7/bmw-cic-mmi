@@ -16,7 +16,8 @@ struct cp_radio_cfg {
     struct cp_wireless_ap_cfg ap; /* only profile, fw_dir, random, user used */
     struct bt_stack_cfg bt;       /* only local_name, fw_dir, state_dir used */
     struct bt_sdp_service service;
-    uint8_t bt_peer[6], wifi_peer[6]; /* independently pre-approved, not inferred */
+    uint8_t bt_peer[6], wifi_peer[6]; /* strict mode: independently pre-approved */
+    int ephemeral_wifi; /* opt-in: bind first WPA2-authenticated fresh-PSK holder; not identity proof */
     unsigned port, admission_ms, idle_ms, stall_ms;
 };
 struct cp_radio_handoff {

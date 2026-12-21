@@ -6,6 +6,8 @@
 #include <sys/socket.h>
 #include <unistd.h>
 #include <fcntl.h>
+#include <stdlib.h>
+#include "bt_pair_store.h"
 
 struct cp_wireless { int unused; } ap;
 struct bt_stack { int unused; } bt;
@@ -214,6 +216,28 @@ int main(void)
     }
     closed(fd); cp_radio_stop(s);
     s=start(fd,0); assert(s); cp_radio_stop(s); closed(fd);
+    {
+        char dir[]="/tmp/cic-auto-XXXXXX",path[128];
+        struct cp_radio_cfg c=config();
+        struct bt_pair_bond bond={{1,0,0,0,0,0},{42},8};
+        const uint8_t other[6]={2,9,9,9,9,9};
+        assert(mkdtemp(dir));c.bt.state_dir=dir;c.ephemeral_wifi=1;
+        memset(c.wifi_peer,0,6);
+        assert(!socketpair(AF_UNIX,SOCK_STREAM,0,fd));
+        assert(!cp_radio_start((void *)1,(void *)2,&c,fd[0],0));
+        close(fd[0]);close(fd[1]);
+        assert(!bt_pair_store_new(dir,&bond));
+        for(i=0;i<3;i++){
+            assert(!socketpair(AF_UNIX,SOCK_STREAM,0,fd));
+            s=cp_radio_start((void *)1,(void *)2,&c,fd[0],0);assert(s);
+            if(i==0)ac.on_sta_authorized(ac.user,wifi_mac);
+            else{handshake(s);if(i==1)ac.on_sta_authorized(ac.user,other);
+                 else ac.on_sta_disconnected(ac.user,wifi_mac,1);}
+            assert(cp_radio_step(s,4)==-1&&cp_radio_failure(s)==CP_RADIO_REVOKED);
+            closed(fd);cp_radio_stop(s);
+        }
+        snprintf(path,sizeof(path),"%s/bt_bonds.txt",dir);unlink(path);rmdir(dir);
+    }
     puts("radio session lifecycle: OK");
     return 0;
 }

@@ -6,7 +6,7 @@
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
-static int radio_lock_open(const char *path, int slot)
+static int radio_lock_open_range(const char *path, int slot, int length)
 {
     struct stat s, named;
     struct flock l={0};
@@ -19,10 +19,12 @@ static int radio_lock_open(const char *path, int slot)
     if(fstat(fd,&s)||lstat(path,&named)||!S_ISREG(s.st_mode)||!S_ISREG(named.st_mode)||
        s.st_dev!=named.st_dev||s.st_ino!=named.st_ino||s.st_nlink!=1||
        s.st_uid!=geteuid()||(s.st_mode&077)!=0||fcntl(fd,F_SETFD,FD_CLOEXEC)<0)goto bad;
-    l.l_type=F_WRLCK;l.l_whence=SEEK_SET;l.l_start=slot;l.l_len=1;l.l_pid=0;
+    l.l_type=F_WRLCK;l.l_whence=SEEK_SET;l.l_start=slot;l.l_len=length;l.l_pid=0;
     if(fcntl(fd,F_SETLK,&l)<0)goto bad;
     return fd;
 bad:
     close(fd);return -1;
 }
+static inline int radio_lock_open(const char *path,int slot)
+{return radio_lock_open_range(path,slot,1);}
 #endif

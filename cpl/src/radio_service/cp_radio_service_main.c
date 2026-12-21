@@ -3,6 +3,7 @@
 #include "cp_local_byte_io.h"
 #include "cic/usb_rtl8821cu_qnx.h"
 #include "radio_owner_lock.h"
+#include "bt_pair_store.h"
 #include <poll.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -113,9 +114,14 @@ static int configure(struct cp_radio_cfg *c,int argc,char **argv,int fds[3])
         fds[i]=(int)n;
     }
     if(fds[0]==fds[1]||fds[0]==fds[2]||fds[1]==fds[2])return -1;
-    if(decode(argv[4],c->bt_peer,6,':')||!mac_ok(c->bt_peer,0)||
-       decode(argv[5],c->wifi_peer,6,':')||!mac_ok(c->wifi_peer,1)||
-       decode(argv[6],c->service.uuid,16,0)||integer(argv[7],30,&n)||!n)return -1;
+    if(!strcmp(argv[4],"paired")){
+        if(bt_pair_store_peer(argv[10],c->bt_peer))return -1;
+    }else if(decode(argv[4],c->bt_peer,6,':')||!mac_ok(c->bt_peer,0))return -1;
+    if(!strcmp(argv[5],"auto")){
+        if(strcmp(argv[4],"paired"))return -1;
+        c->ephemeral_wifi=1;
+    }else if(decode(argv[5],c->wifi_peer,6,':')||!mac_ok(c->wifi_peer,1))return -1;
+    if(decode(argv[6],c->service.uuid,16,0)||integer(argv[7],30,&n)||!n)return -1;
     c->service.channel=(uint8_t)n;
     if(!bt_sdp_service_valid(&c->service)||!argv[8][0]||strlen(argv[8])>31||
        !argv[9][0]||!argv[10][0])return -1;
@@ -166,6 +172,10 @@ int main(int argc,char **argv)
            fcntl(fds[i],F_SETFD,FD_CLOEXEC)<0)goto done;
     }
     if(argc==14){lock=radio_lock_open(argv[13],1);if(lock<0)goto done;}
+    if(!strcmp(argv[4],"paired")){
+        uint8_t selected[6];
+        if(bt_pair_store_peer(c.bt.state_dir,selected)||memcmp(selected,c.bt_peer,6))goto done;
+    }
     if(cancelled()||entropy_fill(&pool,&io[2]))goto done;
     close(fds[2]);fds[2]=-1;
     c.ap.random=entropy_take;c.ap.user=&pool;

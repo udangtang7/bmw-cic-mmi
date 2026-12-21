@@ -479,3 +479,90 @@ connection, new Bluetooth pairing, randomized MAC enrollment, or production
 CarPlay/AA plugin integration is claimed. Next: a target build/link route
 and a real AA worker, plus user-approved pairing/phone enrollment and
 exclusive ownership integration with production radio users.
+
+## Explicit first-phone enrollment and optional randomized Wi-Fi MAC support
+
+A separate experimental pairing-only entry point
+`cpl/src/radio_service/cp_radio_pair_main.c` uses the actual QNX RTL8821CU
+USB interface contract and a single-worker HCI enrollment implementation
+(`bt_pairing.c`, `bt_pairing_worker.c`, `bt_pair_store.c`, all under
+`cpl/src/radio_service/`). These are outside the production CarPlay source
+glob: no existing iAP2/SDP/RFCOMM behavior, firmware installer or production
+plugin is changed. The pairing process acquires both cooperative lock slots
+before opening USB and never starts a WLAN AP or a Bluetooth projection
+service. Legacy CarPlay/other USB owners must still be disabled explicitly.
+
+The controller is reset, discoverability disabled during setup, SSP enabled,
+then a bounded 60-second pairing window opened. Only the first incoming
+BR/EDR ACL candidate is considered; all subsequent candidates are denied.
+The local capability is DisplayYesNo, General Bonding with MITM protection;
+the remote capability must also support DisplayYesNo. No Just Works,
+legacy PIN, passkey entry, OOB or existing link-key reuse is accepted in
+this pairing-only mode. The local terminal must explicitly verify the
+phone's matching six-digit Numeric Comparison value (20-second approval
+limit). A rejection, stale/mismatched value, disconnect, controller error,
+timeout, or unauthenticated key fails closed. Enrollment requires successful
+SSP and authentication, encryption confirmation, and a new authenticated
+P-192 or P-256 combination key (HCI key type 0x05 or 0x08). Reference:
+Bluetooth Core 5.4, Vol 4 Part E, sections 7.1.29 / 7.7.23 / 7.7.42
+([HCI functional specification](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core-54/out/en/host-controller-interface/host-controller-interface-functional-specification.html)).
+Exact event ordering and controller support still require real-device tests;
+the conservative mode may reject otherwise valid phones.
+
+The development pairing command interface is:
+
+```text
+cic-radio-pair LOCK_FILE FW_DIR BOND_DIR NAME
+```
+
+This is not yet a vehicle-install command. It requires a trusted local
+terminal, not an unattended pipe; the user must compare the displayed
+six digits with the intended phone before entering them. A dedicated
+preexisting owner-private absolute bond directory is required. The
+authenticated key is written using the existing `bt_bonds.txt` single-line
+format, with 0600 permissions, a synced temporary file and atomic
+no-overwrite publication. Existing files are never replaced. The current
+first-enrollment implementation supports one phone per private directory;
+there is no automatic deletion/repair of old bonds. Hard-link support and
+crash durability of directory metadata on the CIC filesystem are unverified.
+
+The supervisor's existing BT_MAC / WIFI_MAC parameters now accept the
+explicit combination `paired auto`:
+
+- `paired` reads the Bluetooth address from a single canonical authenticated
+  bond in the protected directory. It rejects weak keys, permissive modes,
+  multiple/malformed entries and non-regular/symlink files.
+- `auto` is allowed only with `paired`; the session controller independently
+  checks the same private authenticated bond. After authenticated Bluetooth
+  handoff has exposed a unique ephemeral WPA2 PSK, it binds the first WPA2
+  authenticated unicast station MAC for this session. A second distinct
+  station, station loss, BT loss or AP loss terminates the whole session;
+  there is no MAC replacement during the same session.
+- This is proof of possession of the session PSK, NOT cryptographic proof
+  that the station and Bluetooth hardware identities are the same device.
+  It relies on the trusted AA client distributing the fresh PSK only over
+  the approved Bluetooth link. It is an explicit opt-in, not a weakening of
+  the existing pre-approved Wi-Fi MAC default. DHCP and TCP admission still
+  require the session's live association and successful protocol handoff.
+  The MAC is not persisted; reconnect permits a newly randomized address.
+
+Host tests:
+
+```sh
+sh cpl/tests/run_bt_pairing_tests.sh
+TEST_CFLAGS="-fsanitize=undefined -fno-sanitize-recover=all" sh cpl/tests/run_bt_pairing_tests.sh
+sh cpl/tests/run_radio_session_tests.sh
+sh cpl/tests/run_radio_ipc_tests.sh
+```
+
+The pairing test uses the real policy and real worker with a fake HCI USB
+event/command transport, plus the real private bond store. It checks user
+approval gating, wrong/expired code, second candidate rejection, refusal of
+unsupported IO/key type and premature completion, authenticated key
+publication and protected single-bond loading. The pairing entry point is
+compiled as a host object (not linked to target USB). The supervisor test
+runs the actual provider and AA test process in `paired auto` mode with
+simulated hardware and denies insecure bond-file permissions; session tests
+check early association, second station and station disconnect revocation.
+Physical phone pairing, randomized MAC behavior, QNX/SH4 link, production
+radio ownership and HMI UI integration remain to be verified/implemented.

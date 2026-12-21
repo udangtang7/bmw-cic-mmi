@@ -1,6 +1,7 @@
 #include "cp_radio_session.h"
 #include "cp_projection_listener.h"
 #include "cp_local_byte_io.h"
+#include "bt_pair_store.h"
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
@@ -21,7 +22,7 @@ struct cp_radio_session {
     void *random_user;
     uint8_t wifi_peer[6], client_ip[4];
     char bt_peer[18];
-    int fd, revoked, sta, bt_live, exposed;
+    int fd, revoked, sta, bt_live, exposed, ephemeral_wifi, wifi_bound;
     unsigned port, admission_ms, idle_ms, stall_ms;
     uint32_t started;
     enum cp_radio_phase phase;
@@ -42,8 +43,11 @@ static void sta_up(void *u, const uint8_t mac[6])
 {
     struct cp_radio_session *s = u;
     pthread_mutex_lock(&s->lock);
-    if (!s->exposed || memcmp(mac, s->wifi_peer, 6)) s->revoked = 1;
-    else s->sta = 1;
+    if (!s->exposed || !s->bt_live || !mac_valid(mac)) s->revoked = 1;
+    else if (s->ephemeral_wifi && !s->wifi_bound && !s->revoked) {
+        memcpy(s->wifi_peer,mac,6);s->wifi_bound=1;s->sta=1;
+    } else if (memcmp(mac,s->wifi_peer,6)) s->revoked=1;
+    else if (!s->revoked) s->sta=1;
     pthread_mutex_unlock(&s->lock);
 }
 static void sta_down(void *u, const uint8_t mac[6], int why)
@@ -112,7 +116,8 @@ struct cp_radio_session *cp_radio_start(struct rtl_usb *wifi, struct bt_hci_usb 
     struct cp_wireless_ap_cfg ap;
     struct bt_stack_cfg b;
     if (!wifi || !bt || !c || !c->ap.random || !c->bt.local_name ||
-        !c->bt.state_dir || !mac_valid(c->wifi_peer) ||
+        !c->bt.state_dir || (c->ephemeral_wifi!=0&&c->ephemeral_wifi!=1) ||
+        (!c->ephemeral_wifi && !mac_valid(c->wifi_peer)) ||
         /* BR/EDR BD_ADDR is not an Ethernet multicast address. */
         !memcmp(c->bt_peer,"\0\0\0\0\0\0",6) ||
         !memcmp(c->bt_peer,"\xff\xff\xff\xff\xff\xff",6) ||
@@ -120,6 +125,10 @@ struct cp_radio_session *cp_radio_start(struct rtl_usb *wifi, struct bt_hci_usb 
         !c->port || c->port > 65535 || !c->admission_ms ||
         c->admission_ms > 120000 || !c->idle_ms || c->idle_ms > 3600000 ||
         !c->stall_ms || c->stall_ms > 60000) return NULL;
+    if(c->ephemeral_wifi){
+        uint8_t selected[6];
+        if(bt_pair_store_peer(c->bt.state_dir,selected)||memcmp(selected,c->bt_peer,6))return NULL;
+    }
     s = calloc(1,sizeof(*s));
     if (!s) return NULL;
     s->fd = -1;
@@ -129,6 +138,7 @@ struct cp_radio_session *cp_radio_start(struct rtl_usb *wifi, struct bt_hci_usb 
     s->port = c->port; s->admission_ms = c->admission_ms;
     s->idle_ms = c->idle_ms; s->stall_ms = c->stall_ms; s->started = now;
     memcpy(s->wifi_peer,c->wifi_peer,6);
+    s->ephemeral_wifi=c->ephemeral_wifi; s->wifi_bound=!c->ephemeral_wifi;
     memcpy(s->client_ip,c->ap.profile.subnet,3); s->client_ip[3] = 2;
     snprintf(s->bt_peer,sizeof(s->bt_peer),"%02X:%02X:%02X:%02X:%02X:%02X",
              c->bt_peer[0],c->bt_peer[1],c->bt_peer[2],c->bt_peer[3],c->bt_peer[4],c->bt_peer[5]);

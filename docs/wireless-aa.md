@@ -386,3 +386,96 @@ dependencies, verify AF_UNIX and entropy supply on the CIC, implement a
 supervisor for exclusive radio ownership and reconnect, and implement
 user-approved fresh Bluetooth pairing and Wi-Fi MAC enrollment. Only after
 those steps can AAPlugin and installer enable wireless mode.
+
+## Supervised radio processes and bounded reconnect
+
+`supervisor/radio_supervisor.c` is a standalone, single-threaded supervisor
+for the provider and an independent AA client process. It does not link
+either protocol implementation, and is not launched from the production
+HMI/plugin. It creates private control, projection, and entropy socketpairs
+for each attempt, plus a silent parent watchdog pipe. It launches the two
+absolute, trusted executable paths using fork/exec (no shell), keeps only
+the designated descriptors in each child, and closes its copies of the
+data channels. The AA client executable receives CONTROL_FD and
+PROJECTION_FD as its two arguments.
+
+The supervised provider invocation adds WATCHDOG_FD and LOCK_FILE to its
+existing command line. It independently verifies the pipe read end, obtains
+the provider lock before entropy/USB startup, and checks for watchdog
+revocation on each cancellation/authorization check. A closed pipe,
+unexpected pipe data, or pipe error revokes the radio session. The old
+direct invocation remains available only for controlled development tests.
+
+The common lock contract (`shared/radio_owner_lock.h`) is an owner-only
+regular file in a trusted directory, with independent POSIX record locks:
+byte 0 is held by the supervisor until both children have been reaped;
+byte 1 is held by the provider through USB teardown. The file is never
+unlinked while used; lock acquisition and inability to verify the file
+fail closed. The supervisor checks byte 1 before launching any attempt.
+The two-byte design prevents another supervised provider from obtaining
+USB ownership while an orphan provider still holds its lock, even if the
+old supervisor was killed. This is **cooperative**, not a kernel USB
+ownership guarantee: the existing CarPlay plugin and legacy direct
+invocation do not use this lock. Do not start the supervised mode while
+those radio owners are active. No production CarPlay code was changed.
+
+Each attempt consumes a new 4096-byte entropy pool from the selected
+trusted source before spawning anything. The source is either the explicitly
+selected system /dev/urandom character device (no fallback if missing) or
+a trusted inherited pipe/socket descriptor. A short or unavailable source
+terminates the supervisor without retries. The supervisor wipes the pool
+after transferring it; the provider consumes and erases its own copy.
+The external supervisor/source remains responsible for ensuring true CSPRNG
+quality and non-reuse; the test uses deterministic fixtures only.
+
+When either process exits the supervisor revokes the watchdog, asks the
+other process to stop, and reaps both before scheduling a new attempt.
+Retry count is explicitly bounded (1..10); delay is 1, 2, 4, then 8 seconds.
+Configuration/exec failures, uncertain teardown, a forced kill, and
+an already-held provider lock stop retries. A child not exiting after
+3 seconds gets SIGKILL and is reaped; the OS may still delay reaping if a
+driver is uninterruptibly blocked, so no hard real-time cleanup is claimed.
+SIGTERM/SIGINT stops attempts. Successful reconnect means a **new**
+connection and fresh credentials, not recovery of a former byte stream.
+
+The development launcher contract is:
+
+```text
+cic-radio-supervisor PROVIDER_PATH AA_CLIENT_PATH LOCK_FILE ENTROPY_FD_OR_system ATTEMPTS BT_MAC WIFI_MAC SDP_UUID_HEX RFCOMM_CHANNEL SSID FW_DIR BOND_DIR TCP_PORT
+```
+
+This is not yet a vehicle installation command. The supervisor requires
+trusted executable and lock directories, valid enrolled BT bond and Wi-Fi
+station MAC, firmware and operational state paths, and exclusive radio
+ownership. A real AA client worker and on-target build/runtime validation
+are still necessary.
+
+`aa/src/libcicaa/aa_radio_projection.{c,h}` is the AA-side adapter:
+it validates the preconnected local AF_UNIX endpoints, owns both descriptors,
+runs the actual bootstrap and waits for ACK, closes control IPC, and
+exposes the projection connection via the existing `aa_transport_t` contract.
+The local guard is checked before and after projection I/O; receive waits
+are sliced into <=50 ms intervals. A send may block for its explicitly
+configured timeout (up to 10 seconds). The caller must stop/recreate the
+session after any negative transport result. There is no GAL/HMI worker
+or launcher wiring in the production plugin yet.
+
+### Verification
+
+`sh cpl/tests/run_radio_ipc_tests.sh` now builds the actual supervisor,
+provider entry point and independent AA test client as separate executables.
+The USB/radio and TCP backends are simulated in this test. It verifies
+two full sequential bootstrap/projection exchanges with distinguishable
+fresh entropy blocks, duplicate supervisor rejection, a retained provider
+lock, watchdog shutdown after SIGTERM and after SIGKILL of the supervisor,
+short entropy rejection, and no retry after forced peer termination.
+The AA adapter is exercised with actual local projection bytes and guard
+revocation. The previous synthetic-Ethernet pinned lwIP test remains
+independent. UBSAN runs are supported with TEST_CFLAGS as above.
+
+The supervisor/module code compiles and executes on Linux. No QNX 6.3.2
+supervisor/service binary, actual USB ownership, physical wireless phone
+connection, new Bluetooth pairing, randomized MAC enrollment, or production
+CarPlay/AA plugin integration is claimed. Next: a target build/link route
+and a real AA worker, plus user-approved pairing/phone enrollment and
+exclusive ownership integration with production radio users.

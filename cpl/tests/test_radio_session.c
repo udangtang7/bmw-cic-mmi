@@ -61,6 +61,9 @@ static int rng(void *u,uint8_t *b,size_t n)
 #endif
 struct cp_wireless *cp_wireless_start_ap(struct rtl_usb *usb,const struct cp_wireless_ap_cfg *c)
 { uint8_t b; assert(usb && !ap_live && !c->random(c->user,&b,1) && b==42);
+  #ifdef CP_RADIO_DAEMON_TEST
+  assert(!c->random(c->user,&b,1));printf("test entropy marker: %u\n",(unsigned)b);fflush(stdout);
+#endif
   if(fail_at==1){return NULL;} ac=*c; ap_live=alive=1; return &ap; }
 int cp_wireless_ap_alive(struct cp_wireless *w) { assert(w==&ap); return alive; }
 struct netif *cp_wireless_ap_netif(struct cp_wireless *w) { assert(w==&ap); return &net; }
@@ -113,7 +116,13 @@ struct cp_rtl_qnx { int unused; } usb;
 struct cp_rtl_qnx *cp_rtl_qnx_open(int64_t deadline,int (*cancelled)(void),
     struct rtl_usb **w,struct bt_hci_usb **b)
 {
-    assert(deadline>0&&!cancelled());
+    assert(deadline>0);
+    if(cancelled())return NULL;
+    if(getenv("CIC_TEST_HOLD_USB")){
+        struct timespec delay={0,10000000};
+        while(!cancelled())nanosleep(&delay,NULL);
+        return NULL;
+    }
     *w=(void *)1;*b=(void *)2;return &usb;
 }
 void cp_rtl_qnx_close(struct cp_rtl_qnx *u)

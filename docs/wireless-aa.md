@@ -74,3 +74,50 @@ authorization/configuration, malformed data, rejected phone statuses,
 timeouts and callback failures. It does not test Bluetooth, Wi-Fi, or
 a real phone. The module can also be compiled to an SH4 object without
 QNX SDK headers; an SH4 Linux object is not a QNX loadable binary.
+
+## Generic Bluetooth provider primitives
+
+The existing GPL CarPlay-side Bluetooth stack now has an **opt-in** generic
+RFCOMM service API; no CarPlay caller selects it. It remains in the CarPlay
+source tree and does not link to the AA library. It is not a running radio
+daemon or IPC service yet.
+
+- `bt_sdp_server_handle_service` exposes one configured custom UUID and
+  RFCOMM channel, with SDP discovery, protocol descriptors and continuation.
+  `bt_sdp_service_eir` constructs the matching little-endian inquiry UUID.
+  The old iAP2/Device ID service API remains the default.
+- `bt_rfcomm_create_responder` accepts only the configured channel and its
+  responder DLCI; unexpected channel requests cannot establish a stream.
+- `bt_stack_start_service` uses that service instead of CarPlay EIR/SDP.
+  It accepts connections from one caller-approved, **previously bonded**
+  address, requests controller authentication and encryption, and refuses
+  RFCOMM before both confirmations. It rejects new pairing, other peers,
+  and revokes an active stream on authentication/encryption loss. It never
+  initiates iAP2 paging. The approved peer's existing key must come from a
+  trusted, access-controlled state directory. Bond possession does not
+  guarantee MITM-resistant initial pairing (e.g. Just Works).
+- The experimental service is one-shot: once its RFCOMM stream has been
+  handed out, stop the worker and Bluetooth stack before starting a new
+  service. This avoids mixing reconnects with retained stream references.
+  Callbacks are invoked by the stack and must not block or join its threads.
+- For a future AA-specific radio process, the generic service takes UUID
+  bytes `4d e1 7a 00 52 cb 11 e6 bd f4 08 00 20 0c 9a 66` in SDP order and
+  an unused RFCOMM channel selected by the provider. The same channel must
+  be used for SDP and the responder. The actual AA integration still needs
+  an explicit pairing/approval workflow, a way to expose that authenticated
+  stream to the AA bootstrap across a process boundary, a standalone
+  AP/DHCP/listener (not CarPlay's Bonjour/iAP2 controller), and a lwIP
+  byte-stream bridge. Do not copy GPL radio code into the AA library or
+  assume an lwIP socket is a QNX POSIX descriptor.
+
+Host tests (from repository root):
+
+```sh
+sh cpl/tests/run_bt_generic_tests.sh
+TEST_CFLAGS="-fsanitize=undefined -fno-sanitize-recover=all" sh cpl/tests/run_bt_generic_tests.sh
+```
+
+Tests use synthetic SDP/RFCOMM frames and a fake HCI USB transport, including
+legacy CarPlay discovery, channel mismatch, encryption/auth events, rejection
+of unknown peers and new pairing, and encryption loss. They do not prove
+Android interoperability, RF behavior, or QNX binary compatibility.

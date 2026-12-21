@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from build_sdk_free import check_imports, validate_elf
+from build_sdk_free import check_imports, compare_profiles, validate_elf
 
 
 class StaticCheckTests(unittest.TestCase):
@@ -32,6 +32,34 @@ class StaticCheckTests(unittest.TestCase):
             path.write_bytes(binary)
             with self.assertRaisesRegex(ValueError, "EF_SH4"):
                 validate_elf(path, "unused", "unused", set())
+
+    def profile(self):
+        return {"sha256": "ref", "imports": ["read"], "dynamic_tags": ["HASH"],
+                "relocations": ["R_SH_RELATIVE"], "needed": ["libc.so.2"],
+                "load_alignments": [4096], "elf_flags": 3, "entry": 0x1000,
+                "program_header_types": [1, 2]}
+
+    def test_reference_match(self):
+        reference = self.profile()
+        candidate = dict(reference, elf_flags=9, entry=0)
+        comparison = compare_profiles(candidate, reference)
+        self.assertEqual(comparison["blockers"], [])
+        self.assertIn("elf_flags", comparison["review_differences"])
+        self.assertFalse(comparison["runtime_verified"])
+
+    def test_reference_rejects_new_imports(self):
+        reference = self.profile()
+        candidate = dict(reference, imports=["read", "unexpected"])
+        self.assertIn("new imports", compare_profiles(candidate, reference)["blockers"])
+
+    def test_reference_rejects_loader_changes(self):
+        reference = self.profile()
+        candidate = dict(reference, dynamic_tags=["HASH", "INIT_ARRAY"],
+                         relocations=["R_SH_RELATIVE", "R_SH_IRELATIVE"],
+                         load_alignments=[65536], needed=["libc.so.6"])
+        self.assertEqual(set(compare_profiles(candidate, reference)["blockers"]),
+                         {"new dynamic_tags", "new relocations",
+                          "changed needed", "changed load_alignments"})
 
 
 if __name__ == "__main__":

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Experimental SH4 AAPlugin build. No QNX SDK, no deployment."""
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -12,9 +13,10 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 # Additional libc calls declared in AAPlugin.cpp but not in the historical
-# link_providers.json. These are assumptions until checked against CIC libc.
+# link_providers.json. The 1.1.2 release imports all of them; actual CIC
+# provider export tables still need to be checked.
 LIBC_PROVISIONAL = {
-    "access", "mkdir", "mmap", "pthread_detach", "pthread_join",
+    "access", "memset", "mkdir", "mmap", "pthread_detach", "pthread_join",
     "pthread_mutex_init", "pthread_self", "shm_open", "spawnl",
     "unlink", "waitpid",
 }
@@ -60,7 +62,8 @@ def validate_elf(path, readelf, nm, allowed):
     if needed != SONAMES:
         raise ValueError(f"Unexpected DT_NEEDED: {sorted(needed)}")
     if "(HASH)" not in dyn or any(tag in dyn for tag in
-                                   ("(GNU_HASH)", "(RPATH)", "(RUNPATH)", "(RELR)", "(TEXTREL)")):
+                                   ("(GNU_HASH)", "(RPATH)", "(RUNPATH)", "(RELR)", "(TEXTREL)",
+                                    "(INIT_ARRAY)", "(FINI_ARRAY)", "(RELACOUNT)")):
         raise ValueError("Unexpected dynamic tags")
     if not re.search(r"\(SONAME\).*?\[AAPlugin\.so\]", dyn):
         raise ValueError("Unexpected SONAME")
@@ -77,13 +80,66 @@ def validate_elf(path, readelf, nm, allowed):
                      symtab, re.MULTILINE):
         raise ValueError("pluginAppInfo must be a 20-byte object")
     return {"needed": sorted(needed), "imports": sorted(und),
-            "provisional_libc_imports": sorted(und & LIBC_PROVISIONAL),
+            "additional_manifest_libc_imports": sorted(und & LIBC_PROVISIONAL),
             "entry_points": sorted(EXPORTS),
-            "dynamic_tags": sorted(set(re.findall(r"\(([A-Z_]+)\)", dyn))),
-            "loader_review": ["DT_INIT_ARRAY constructor support",
-                              "SH relocation processing and segment alignment",
+            "dynamic_tags": sorted(set(re.findall(r"\(([A-Z_0-9]+)\)", dyn))),
+            "loader_review": ["SH relocation processing and segment alignment",
                               "GCC 3.3.5 versus modern GCC C++ ABI"],
             "relocations": sorted(set(re.findall(r"\bR_SH_\w+", run(readelf, "-rW", path))))}
+
+
+def elf_profile(path, readelf, nm):
+    """Observe loader-facing properties without executing a target binary."""
+    data = path.read_bytes()
+    if data[:7] != b"\x7fELF\x01\x01\x01" or len(data) < 52:
+        raise ValueError(f"{path}: expected little-endian ELF32")
+    kind, machine = struct.unpack_from("<HH", data, 16)
+    if (kind, machine) != (3, 42):
+        raise ValueError(f"{path}: expected SuperH shared object")
+    entry, phoff = struct.unpack_from("<II", data, 24)
+    flags = struct.unpack_from("<I", data, 36)[0]
+    entsize, count = struct.unpack_from("<HH", data, 42)
+    if entsize != 32 or phoff + entsize * count > len(data):
+        raise ValueError(f"{path}: invalid program headers")
+    headers = [struct.unpack_from("<8I", data, phoff + i * entsize)
+               for i in range(count)]
+    dyn = run(readelf, "-dW", path)
+    return {
+        "sha256": hashlib.sha256(data).hexdigest(),
+        "elf_flags": flags,
+        "entry": entry,
+        "program_header_types": sorted(set(h[0] for h in headers)),
+        "load_alignments": sorted(set(h[7] for h in headers if h[0] == 1)),
+        "needed": re.findall(r"\(NEEDED\).*?\[([^\]]+)\]", dyn),
+        "dynamic_tags": sorted(set(re.findall(r"\(([A-Z_0-9]+)\)", dyn))),
+        "imports": sorted(imports(nm, path, True)),
+        "relocations": sorted(set(re.findall(r"\bR_SH_\w+", run(readelf, "-rW", path)))),
+    }
+
+
+def compare_profiles(candidate, reference):
+    """Block newly introduced imports, dynamic tags and relocation types.
+    Differences in entry/flags/program headers still require manual review.
+    """
+    result = {"reference_sha256": reference["sha256"]}
+    blockers = []
+    for field in ("imports", "dynamic_tags", "relocations"):
+        added = sorted(set(candidate[field]) - set(reference[field]))
+        result["added_" + field] = added
+        result["removed_" + field] = sorted(set(reference[field]) - set(candidate[field]))
+        if added:
+            blockers.append("new " + field)
+    for field in ("needed", "load_alignments"):
+        if candidate[field] != reference[field]:
+            blockers.append("changed " + field)
+    result["review_differences"] = {
+        field: {"reference": reference[field], "candidate": candidate[field]}
+        for field in ("elf_flags", "entry", "program_header_types", "needed", "load_alignments")
+        if candidate[field] != reference[field]
+    }
+    result["blockers"] = blockers
+    result["runtime_verified"] = False
+    return result
 
 
 def build(args):
@@ -120,9 +176,17 @@ def build(args):
             run(ld, "-EL", "-shared", "--hash-style=sysv", "-soname", soname, "-o", stub, stub_obj)
             libs.append(stub)
         candidate = work / "AAPlugin.experimental.so"
-        run(ld, "-EL", "-shared", "--hash-style=sysv", "-z", "norelro", "-z", "defs",
+        run(ld, "-EL", "-shared", "--hash-style=sysv", "-z", "norelro", "-z", "nocombreloc",
+            "-z", "max-page-size=4096", "-z", "common-page-size=4096", "-z", "defs",
             "-soname", "AAPlugin.so", "-o", candidate, obj, *libs)
         report = validate_elf(candidate, readelf, nm, allowed)
+        if args.reference:
+            candidate_profile = elf_profile(candidate, readelf, nm)
+            reference_profile = elf_profile(args.reference, readelf, nm)
+            comparison = compare_profiles(candidate_profile, reference_profile)
+            if comparison["blockers"]:
+                raise ValueError("Reference comparison failed: " + json.dumps(comparison))
+            report["reference_comparison"] = comparison
         report.update({"compiler": version, "status": "EXPERIMENTAL_NOT_FOR_DEPLOYMENT",
                        "runtime_verified": False})
         (args.out / "AAPlugin.experimental.so").write_bytes(candidate.read_bytes())
@@ -134,6 +198,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--prefix", default="sh4-linux-gnu-")
     parser.add_argument("--cxx", help="C++ cross compiler (default: PREFIXg++)")
+    parser.add_argument("--reference", type=Path, help="Existing AAPlugin.so for static ABI comparison")
     parser.add_argument("--out", type=Path, default=ROOT / "out/sdk-free-experimental")
     parser.add_argument("--experimental", action="store_true", required=True,
                         help="Acknowledge this is not a deployable plugin")

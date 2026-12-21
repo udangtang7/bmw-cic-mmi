@@ -242,3 +242,57 @@ not an RF, QNX, Bluetooth, WPA2, GAL/TLS or Android phone test. The pure
 bridge also compiles to an SDK-free SH4 relocatable object, not a linked
 QNX executable. QNX support for AF_UNIX and safe SIGPIPE handling must be
 verified; unsupported targets fail closed rather than changing HMI signals.
+
+## Experimental single-session radio orchestration
+
+`cpl/src/radio_service/cp_radio_session.{c,h}` now composes the actual generic
+AP, pinned listener, approved-bond Bluetooth stack, local IPC adapter and byte
+bridge. The controller starts the AP first, binds the listener, then advertises
+the generic SDP service. Radio callbacks only update synchronized state.
+One worker owns all lifecycle/IO operations. It receives fresh AP credentials
+exactly once after an authenticated RFCOMM notification; the provider exposes
+bounded-size bootstrap read/write operations rather than handing out a raw
+Bluetooth object. A trusted local controller must erase its credentials
+snapshot after use and report protocol success explicitly.
+
+The phase sequence is WAIT_BT -> BOOTSTRAP -> WAIT_TCP -> PROJECTING -> ENDED.
+TCP admission requires **all** of: live AP, authenticated approved BT peer,
+successful local bootstrap confirmation, approved WPA2 station MAC and expected
+private TCP endpoint. In this conservative experimental policy the Wi-Fi MAC
+must be independently pre-approved, not guessed from the Bluetooth address;
+randomized phone MACs need a trusted enrollment mechanism. Unexpected station
+authorization, approved Wi-Fi station loss, or BT closure revokes the entire
+session, including after TCP admission. Some Android phones may intentionally
+close RFCOMM on handoff: the policy must be validated on actual devices before
+relaxing this rule. There is no auto-reconnect; every retry requires new
+credentials and a new session. Admission deadline includes radio startup time
+and is enforced at each worker step; the existing RFCOMM write can block on
+credit/USB waits, so it is not a hard real-time deadline. Stop closes transport
+and listener before BT/AP teardown, preserving the borrowed netif lifetime.
+
+`aa/src/libcicaa/aa_wl_worker.{c,h}` independently runs the existing AA bootstrap
+over a trusted generic `aa_transport_t` in the AA process. It checks a local
+authorization guard and monotonic deadline around receive/send, supports
+fragmented messages, and uses receive waits of at most 50 ms. The caller must
+bound underlying send waits and supply a monotonic clock that advances.
+Protocol success still does not imply a functioning GAL/TLS projection session.
+
+Run the host tests (no QNX SDK):
+```sh
+sh cpl/tests/run_radio_session_tests.sh
+TEST_CFLAGS="-fsanitize=undefined -fno-sanitize-recover=all" sh cpl/tests/run_radio_session_tests.sh
+```
+
+The provider test links the actual lifecycle, local socket adapter, AP profile
+and byte bridge, but replaces radio and TCP hardware/backend objects with
+controlled test doubles. It checks failure cleanup (each startup stage), early
+TCP denial, confirmation order, real local socket bytes in both directions,
+revocation, AP loss, cancellation and deadline wrap. The independent AA worker
+test covers fragmented bootstrap, timeout wrap, revocation, short write and
+transport failure. The previous actual lwIP integration is a separate test.
+
+These objects are experimental and not added to the production installer.
+The next step is a separate radio executable with trusted local control and
+RFCOMM IPC, hardware discovery/ownership, fresh user-approved pairing and
+Wi-Fi MAC enrollment, then target link/runtime validation and HMI integration.
+No fresh pairing, actual wireless AA on a phone, or QNX binary is claimed.

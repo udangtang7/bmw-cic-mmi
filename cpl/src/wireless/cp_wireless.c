@@ -83,6 +83,10 @@ struct snd_stats {
 
 struct cp_wireless {
     struct cp_wireless_cfg cfg;
+    int ap_only;
+    cp_ap_random_fn ap_random;
+    int rx_alive;
+    uint8_t *rx_buf;
     struct rtl_usb *wlan_usb;
     struct bt_hci_usb *bt_usb;
 
@@ -345,14 +349,28 @@ static void cb_rand(void *user, uint8_t *out, size_t len)
     rng_fill((struct cp_wireless *)user, out, len);
 }
 
+static int cb_rand_checked(void *user, uint8_t *out, size_t len)
+{
+    struct cp_wireless *w = user;
+    if (w->ap_random && w->ap_random(w->cfg.user, out, len) == 0)
+        return 0;
+    cp_ap_secure_clear(out, len);
+    return -1;
+}
+
 static void cb_sta_authorized(void *user, const uint8_t sta_mac[6])
 {
     struct cp_wireless *w = user;
-    LOGI(TAG, "iPhone %02x:%02x:%02x:%02x:%02x:%02x authorized on 5 GHz AP; announcing mDNS",
-         sta_mac[0], sta_mac[1], sta_mac[2], sta_mac[3], sta_mac[4], sta_mac[5]);
-    if (w->mdns)
-        cp_mdns_announce(w->mdns);
-    cp_ctrl_joined(w->ctrl);
+    if (w->ap_only) {
+        cp_dhcpd_set_peer(w->dhcpd, sta_mac);
+        LOGI(TAG, "station authorized on isolated AP");
+    } else {
+        LOGI(TAG, "iPhone %02x:%02x:%02x:%02x:%02x:%02x authorized on 5 GHz AP; announcing mDNS",
+             sta_mac[0], sta_mac[1], sta_mac[2], sta_mac[3], sta_mac[4], sta_mac[5]);
+        if (w->mdns)
+            cp_mdns_announce(w->mdns);
+        cp_ctrl_joined(w->ctrl);
+    }
     if (w->cfg.on_sta_authorized)
         w->cfg.on_sta_authorized(w->cfg.user, sta_mac);
 }
@@ -360,7 +378,10 @@ static void cb_sta_authorized(void *user, const uint8_t sta_mac[6])
 static void cb_sta_disconnected(void *user, const uint8_t sta_mac[6], int why)
 {
     struct cp_wireless *w = user;
-    cp_ctrl_left(w->ctrl);
+    if (w->ap_only)
+        cp_dhcpd_set_peer(w->dhcpd, NULL);
+    else
+        cp_ctrl_left(w->ctrl);
     if (w->cfg.on_sta_disconnected)
         w->cfg.on_sta_disconnected(w->cfg.user, sta_mac, why);
 }
@@ -437,10 +458,21 @@ static void *tx_thread_main(void *arg)
 
 /* ---- WLAN RX + 2s RSSI / 500ms MLME tick thread ---- */
 
+static int rx_stop_requested(struct cp_wireless *w)
+{
+    int stop;
+    if (!w->ap_only)
+        return w->stop;
+    pthread_mutex_lock(&w->rtl_lock);
+    stop = w->stop;
+    pthread_mutex_unlock(&w->rtl_lock);
+    return stop;
+}
+
 static void *rx_thread_main(void *arg)
 {
     struct cp_wireless *w = arg;
-    uint8_t *buf = malloc(RTL_USB_MAX_BULK_SZ);
+    uint8_t *buf = w->ap_only ? w->rx_buf : malloc(RTL_USB_MAX_BULK_SZ);
     uint64_t last_tick = mono_ms();
     uint64_t last_rssi = last_tick;
     /* What the radio hears: probe requests say phones are in range and reception works. */
@@ -452,7 +484,7 @@ static void *rx_thread_main(void *arg)
     wireless_raise_prio("rx");
 
     int wait_ms = 250;
-    while (!w->stop) {
+    while (!rx_stop_requested(w)) {
         int got = w->wlan_usb->bulk_in(w->wlan_usb, buf, RTL_USB_MAX_BULK_SZ, wait_ms);
         uint64_t now = mono_ms();
         if (got < 0) {
@@ -549,7 +581,14 @@ static void *rx_thread_main(void *arg)
             pthread_mutex_unlock(&w->rtl_lock);
         }
     }
-    free(buf);
+    if (w->ap_only) {
+        pthread_mutex_lock(&w->rtl_lock);
+        cp_dhcpd_set_peer(w->dhcpd, NULL);
+        w->rx_alive = 0;
+        pthread_mutex_unlock(&w->rtl_lock);
+    } else {
+        free(buf);
+    }
     return NULL;
 }
 
@@ -571,8 +610,10 @@ static const char *g_failed = ""; /* the step the last cp_wireless_start failed 
 
 const char *cp_wireless_failed_step(void) { return g_failed; }
 
-struct cp_wireless *cp_wireless_start(struct rtl_usb *wlan_usb, struct bt_hci_usb *bt_usb,
-                                      const struct cp_wireless_cfg *cfg)
+static struct cp_wireless *wireless_start(struct rtl_usb *wlan_usb, struct bt_hci_usb *bt_usb,
+                                      const struct cp_wireless_cfg *cfg,
+                                      const struct cp_ap_plan *ap_plan,
+                                      cp_ap_random_fn ap_random)
 {
     struct cp_wireless *w;
     g_failed = "start";
@@ -582,6 +623,8 @@ struct cp_wireless *cp_wireless_start(struct rtl_usb *wlan_usb, struct bt_hci_us
     if (!w)
         return NULL;
     w->cfg = *cfg;
+    w->ap_only = ap_plan != NULL;
+    w->ap_random = ap_random;
     w->wlan_usb = wlan_usb;
     w->bt_usb = bt_usb;
     w->channel = cfg->channel ? cfg->channel : 36u;
@@ -595,11 +638,14 @@ struct cp_wireless *cp_wireless_start(struct rtl_usb *wlan_usb, struct bt_hci_us
 
     mbedtls_entropy_init(&w->entropy);
     mbedtls_ctr_drbg_init(&w->drbg);
-    if (mbedtls_ctr_drbg_seed(&w->drbg, mbedtls_entropy_func, &w->entropy,
-                              (const unsigned char *)"bmw-cic-wifi", 12) == 0)
-        w->rng_ready = 1;
-
-    load_or_make_psk(w, cfg->state_dir);
+    if (w->ap_only) {
+        memcpy(w->passphrase, ap_plan->passphrase, sizeof(ap_plan->passphrase));
+    } else {
+        if (mbedtls_ctr_drbg_seed(&w->drbg, mbedtls_entropy_func, &w->entropy,
+                                  (const unsigned char *)"bmw-cic-wifi", 12) == 0)
+            w->rng_ready = 1;
+        load_or_make_psk(w, cfg->state_dir);
+    }
 
     /* 1. Initialize RTL8821CU WLAN hardware & firmware. */
     if (rtl8821c_init_dir(&w->rtl, wlan_usb, cfg->fw_dir ? cfg->fw_dir : "/mnt/hbdebug/cpl/fw") !=
@@ -611,6 +657,10 @@ struct cp_wireless *cp_wireless_start(struct rtl_usb *wlan_usb, struct bt_hci_us
     memcpy(w->bssid, w->rtl.efuse.mac, 6);
     if ((w->bssid[0] | w->bssid[1] | w->bssid[2] | w->bssid[3] | w->bssid[4] | w->bssid[5]) == 0 ||
         (w->bssid[0] & 1u)) {
+        if (w->ap_only) {
+            g_failed = "invalid hardware BSSID";
+            goto fail;
+        }
         static const uint8_t fb[6] = {0x02, 0x43, 0x49, 0x43, 0x88, 0x21};
         memcpy(w->bssid, fb, 6);
     }
@@ -624,9 +674,19 @@ struct cp_wireless *cp_wireless_start(struct rtl_usb *wlan_usb, struct bt_hci_us
     memset(&mcfg, 0, sizeof(mcfg));
     memcpy(mcfg.bssid, w->bssid, 6);
     snprintf(mcfg.ssid, sizeof(mcfg.ssid), "%s", w->ssid);
-    if (ap_wpa2_pbkdf2_pmk(w->passphrase, w->ssid, mcfg.pmk) != 0)
+    if (ap_wpa2_pbkdf2_pmk(w->passphrase, w->ssid, mcfg.pmk) != 0) {
+        if (w->ap_only) cp_ap_secure_clear(&mcfg, sizeof(mcfg));
         goto fail;
-    rng_fill(w, mcfg.gtk, sizeof(mcfg.gtk));
+    }
+    if (w->ap_only) {
+        if (cb_rand_checked(w, mcfg.gtk, sizeof(mcfg.gtk)) != 0) {
+            g_failed = "AP group key entropy";
+            cp_ap_secure_clear(&mcfg, sizeof(mcfg));
+            goto fail;
+        }
+    } else {
+        rng_fill(w, mcfg.gtk, sizeof(mcfg.gtk));
+    }
     mcfg.channel = w->channel;
     mcfg.bw_mhz = w->bw_mhz;
     mcfg.sta_idle_timeout_ms = 15000;
@@ -639,12 +699,24 @@ struct cp_wireless *cp_wireless_start(struct rtl_usb *wlan_usb, struct bt_hci_us
     mops.sta_ra_init = cb_sta_ra;
     mops.sta_media_status = cb_sta_media;
     mops.rx_eth = cb_rx_eth;
-    mops.rand_bytes = cb_rand;
+    if (w->ap_only)
+        mops.rand_bytes_checked = cb_rand_checked;
+    else
+        mops.rand_bytes = cb_rand;
     mops.on_sta_authorized = cb_sta_authorized;
     mops.on_sta_disconnected = cb_sta_disconnected;
     mops.beacon_changed = cb_beacon_changed;
     mops.user = w;
-    ap_mlme_init(&w->mlme, &mcfg, &mops);
+    if (w->ap_only) {
+        int mlme_rc = ap_mlme_init_checked(&w->mlme, &mcfg, &mops);
+        cp_ap_secure_clear(&mcfg, sizeof(mcfg));
+        if (mlme_rc != 0) {
+            g_failed = "AP group key install";
+            goto fail;
+        }
+    } else {
+        ap_mlme_init(&w->mlme, &mcfg, &mops);
+    }
 
     g_failed = "Wi-Fi beacon";
     uint8_t bcn[320];
@@ -675,6 +747,11 @@ struct cp_wireless *cp_wireless_start(struct rtl_usb *wlan_usb, struct bt_hci_us
     ncfg.netmask[1] = 255;
     ncfg.netmask[2] = 255;
     ncfg.netmask[3] = 0;
+    if (w->ap_only) {
+        memcpy(ncfg.ipv4, ap_plan->server_ip, 4);
+        memcpy(ncfg.netmask, ap_plan->netmask, 4);
+        ncfg.no_default_route = 1;
+    }
     ncfg.mtu = 1500;
     ncfg.tx = net_tx_cb;
     ncfg.tx_user = w;
@@ -689,47 +766,67 @@ struct cp_wireless *cp_wireless_start(struct rtl_usb *wlan_usb, struct bt_hci_us
         .netmask = {255, 255, 255, 0},
         .lease_sec = 86400,
     };
+    if (w->ap_only) {
+        memcpy(dcfg.server_ip, ap_plan->server_ip, 4);
+        memcpy(dcfg.client_ip, ap_plan->client_ip, 4);
+        memcpy(dcfg.netmask, ap_plan->netmask, 4);
+        dcfg.lease_sec = 3600;
+        dcfg.require_peer = 1;
+    }
     w->dhcpd = cp_dhcpd_start(cp_net_eth_netif(w->net), &dcfg);
-
-    struct cp_mdns_cfg mdcfg;
-    memset(&mdcfg, 0, sizeof(mdcfg));
-    snprintf(mdcfg.instance_name, sizeof(mdcfg.instance_name), "%s", w->ssid);
-    mdcfg.port = (uint16_t)(cfg->airplay_port ? cfg->airplay_port : 7000);
-    memcpy(mdcfg.ipv4, ncfg.ipv4, 4);
-    mdcfg.has_ipv4 = 1;
-    cp_net_eth_ipv6(w->net, mdcfg.ipv6);
-    mdcfg.has_ipv6 = 1;
-    if (cfg->device_id)
-        snprintf(mdcfg.deviceid, sizeof(mdcfg.deviceid), "%s", cfg->device_id);
-    mdcfg.features = cfg->features;
-    mdcfg.flags = 0x04;
-    snprintf(mdcfg.model, sizeof(mdcfg.model), "CIC HIGH");
-    if (cfg->source_version)
-        snprintf(mdcfg.srcvers, sizeof(mdcfg.srcvers), "%s", cfg->source_version);
-    if (cfg->pairing_id)
-        snprintf(mdcfg.pi, sizeof(mdcfg.pi), "%s", cfg->pairing_id);
-    if (cfg->public_key_hex)
-        snprintf(mdcfg.pk, sizeof(mdcfg.pk), "%s", cfg->public_key_hex);
-    mdcfg.on_ctrl = cb_ctrl_found;
-    mdcfg.user = w;
-    for (int i = 0; i < cfg->mdns_extra_count && i < CP_MDNS_EXTRA_MAX; i++)
-        mdcfg.extra[mdcfg.extra_count++] = cfg->mdns_extra[i];
-    w->mdns = cp_mdns_start(cp_net_eth_netif(w->net), &mdcfg);
-
-    struct cp_ctrl_cfg ccfg;
-    memset(&ccfg, 0, sizeof(ccfg));
-    ccfg.device_id = cfg->device_id;
-    ccfg.source_version = cfg->source_version;
-    ccfg.browse = cb_ctrl_browse;
-    ccfg.has_address = cb_has_address;
-    ccfg.came = cb_came;
-    ccfg.on_progress = cb_progress;
-    ccfg.user = w;
-    w->ctrl = cp_ctrl_start(&ccfg);
-    if (!w->dhcpd || !w->mdns || !w->ctrl) /* the phone could join and nothing more */
+    if (w->ap_only && !w->dhcpd) {
+        g_failed = "DHCP";
         goto fail;
+    }
+
+    if (!w->ap_only) {
+        struct cp_mdns_cfg mdcfg;
+        memset(&mdcfg, 0, sizeof(mdcfg));
+        snprintf(mdcfg.instance_name, sizeof(mdcfg.instance_name), "%s", w->ssid);
+        mdcfg.port = (uint16_t)(cfg->airplay_port ? cfg->airplay_port : 7000);
+        memcpy(mdcfg.ipv4, ncfg.ipv4, 4);
+        mdcfg.has_ipv4 = 1;
+        cp_net_eth_ipv6(w->net, mdcfg.ipv6);
+        mdcfg.has_ipv6 = 1;
+        if (cfg->device_id)
+            snprintf(mdcfg.deviceid, sizeof(mdcfg.deviceid), "%s", cfg->device_id);
+        mdcfg.features = cfg->features;
+        mdcfg.flags = 0x04;
+        snprintf(mdcfg.model, sizeof(mdcfg.model), "CIC HIGH");
+        if (cfg->source_version)
+            snprintf(mdcfg.srcvers, sizeof(mdcfg.srcvers), "%s", cfg->source_version);
+        if (cfg->pairing_id)
+            snprintf(mdcfg.pi, sizeof(mdcfg.pi), "%s", cfg->pairing_id);
+        if (cfg->public_key_hex)
+            snprintf(mdcfg.pk, sizeof(mdcfg.pk), "%s", cfg->public_key_hex);
+        mdcfg.on_ctrl = cb_ctrl_found;
+        mdcfg.user = w;
+        for (int i = 0; i < cfg->mdns_extra_count && i < CP_MDNS_EXTRA_MAX; i++)
+            mdcfg.extra[mdcfg.extra_count++] = cfg->mdns_extra[i];
+        w->mdns = cp_mdns_start(cp_net_eth_netif(w->net), &mdcfg);
+
+        struct cp_ctrl_cfg ccfg;
+        memset(&ccfg, 0, sizeof(ccfg));
+        ccfg.device_id = cfg->device_id;
+        ccfg.source_version = cfg->source_version;
+        ccfg.browse = cb_ctrl_browse;
+        ccfg.has_address = cb_has_address;
+        ccfg.came = cb_came;
+        ccfg.on_progress = cb_progress;
+        ccfg.user = w;
+        w->ctrl = cp_ctrl_start(&ccfg);
+        if (!w->dhcpd || !w->mdns || !w->ctrl) /* the phone could join and nothing more */
+            goto fail;
+    }
 
     /* 5. Start WLAN RX thread. */
+    if (w->ap_only) {
+        g_failed = "AP RX worker";
+        w->rx_buf = malloc(RTL_USB_MAX_BULK_SZ);
+        if (!w->rx_buf)
+            goto fail;
+        w->rx_alive = 1;
+    }
     if (pthread_create(&w->rx_thread, NULL, rx_thread_main, w) != 0)
         goto fail;
     w->rx_running = 1;
@@ -752,7 +849,7 @@ struct cp_wireless *cp_wireless_start(struct rtl_usb *wlan_usb, struct bt_hci_us
         }
     }
 
-    LOGI(TAG, "Wireless CarPlay transport up: SSID='%s' ch=%u (%u MHz) IP=%s BT=%s", w->ssid,
+    LOGI(TAG, "%s transport up: SSID='%s' ch=%u (%u MHz) IP=%s BT=%s", w->ap_only ? "Isolated AP" : "Wireless CarPlay", w->ssid,
          (unsigned)w->channel, (unsigned)w->bw_mhz, cp_net_eth_ipv4_text(w->net),
          w->bt ? bt_stack_mac(w->bt) : "none");
     g_failed = "";
@@ -764,11 +861,73 @@ fail:
     return NULL;
 }
 
+struct cp_wireless *cp_wireless_start(struct rtl_usb *wlan_usb, struct bt_hci_usb *bt_usb,
+                                      const struct cp_wireless_cfg *cfg)
+{
+    return wireless_start(wlan_usb, bt_usb, cfg, NULL, NULL);
+}
+
+struct cp_wireless *cp_wireless_start_ap(struct rtl_usb *wlan_usb,
+                                         const struct cp_wireless_ap_cfg *cfg)
+{
+    struct cp_ap_plan plan;
+    struct cp_wireless_cfg legacy;
+    struct cp_wireless *w;
+    g_failed = "AP configuration or entropy";
+    if (!wlan_usb || !cfg || !cfg->fw_dir || !cfg->fw_dir[0] ||
+        !wlan_usb->bulk_in || !wlan_usb->bulk_out ||
+        !wlan_usb->reg_read || !wlan_usb->reg_write ||
+        cp_ap_plan_make(&plan, &cfg->profile, cfg->random, cfg->user) != 0)
+        return NULL;
+    memset(&legacy, 0, sizeof(legacy));
+    legacy.name = plan.ssid;
+    legacy.fw_dir = cfg->fw_dir;
+    legacy.channel = plan.channel;
+    legacy.bw_mhz = 20;
+    legacy.on_sta_authorized = cfg->on_sta_authorized;
+    legacy.on_sta_disconnected = cfg->on_sta_disconnected;
+    legacy.user = cfg->user;
+    w = wireless_start(wlan_usb, NULL, &legacy, &plan, cfg->random);
+    cp_ap_secure_clear(&plan, sizeof(plan));
+    if (w) {
+        /* No references into this temporary configuration. */
+        w->cfg.name = w->ssid;
+        if (!cp_wireless_ap_alive(w)) {
+            g_failed = "AP RX worker ended";
+            cp_wireless_stop(w);
+            w = NULL;
+        }
+    }
+    return w;
+}
+
+int cp_wireless_ap_alive(struct cp_wireless *w)
+{
+    int alive;
+    if (!w || !w->ap_only)
+        return 0;
+    pthread_mutex_lock(&w->rtl_lock);
+    alive = w->rx_alive;
+    pthread_mutex_unlock(&w->rtl_lock);
+    return alive;
+}
+
+struct netif *cp_wireless_ap_netif(struct cp_wireless *w)
+{
+    return cp_wireless_ap_alive(w) && w->net ? cp_net_eth_netif(w->net) : NULL;
+}
+
 void cp_wireless_stop(struct cp_wireless *w)
 {
     if (!w)
         return;
-    w->stop = 1;
+    if (w->ap_only) {
+        pthread_mutex_lock(&w->rtl_lock);
+        w->stop = 1;
+        pthread_mutex_unlock(&w->rtl_lock);
+    } else {
+        w->stop = 1;
+    }
     if (w->bt) {
         bt_stack_stop(w->bt);
         w->bt = NULL;
@@ -777,8 +936,11 @@ void cp_wireless_stop(struct cp_wireless *w)
         pthread_join(w->rx_thread, NULL);
         w->rx_running = 0;
     }
+    free(w->rx_buf);
+    w->rx_buf = NULL;
     /* After the RX thread, which is what calls cp_ctrl_joined, _left and _found. */
-    cp_ctrl_stop(w->ctrl);
+    if (!w->ap_only)
+        cp_ctrl_stop(w->ctrl);
     w->ctrl = NULL;
     if (w->mdns) {
         cp_mdns_stop(w->mdns);
@@ -827,6 +989,7 @@ void cp_wireless_stop(struct cp_wireless *w)
     pthread_cond_destroy(&w->snd_cond);
     pthread_mutex_destroy(&w->snd_lock);
     pthread_mutex_destroy(&w->rtl_lock);
+    if (w->ap_only) cp_ap_secure_clear(w, sizeof(*w));
     free(w);
 }
 

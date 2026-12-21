@@ -121,3 +121,60 @@ Tests use synthetic SDP/RFCOMM frames and a fake HCI USB transport, including
 legacy CarPlay discovery, channel mismatch, encryption/auth events, rejection
 of unknown peers and new pairing, and encryption loss. They do not prove
 Android interoperability, RF behavior, or QNX binary compatibility.
+
+## AP-only radio provider mode
+
+The existing RTL8821CU driver and SoftAP/MLME controller now have an explicit
+`cp_wireless_start_ap` entry point on the GPL radio side. It starts Wi-Fi,
+the existing lwIP Ethernet interface, and DHCP without starting CarPlay
+Bonjour/mDNS, AirPlay control, Bluetooth, or the legacy saved-password
+mechanism. The historical `cp_wireless_start` remains the CarPlay default.
+No production plugin or daemon calls the new entry point yet.
+
+Provider-side contract:
+
+1. Acquire exclusive ownership of the composite USB dongle. Specify a firmware
+   directory, ASCII SSID, private /24 prefix and a supported 20 MHz 5 GHz
+   channel (36/40/44/48; default 36). The caller must enforce local radio
+   regulatory requirements and hardware compatibility.
+2. Supply a cryptographically secure, failure-reporting RNG. The generic AP
+   makes a new 24-character WPA2 passphrase per start (120 bits when the
+   supplied RNG is sound), does not persist it, and independently obtains
+   GTK and per-association ANonce bytes through that callback. There is no
+   timer/LCG fallback in this mode. Failure to obtain randomness or install
+   GTK/PTK prevents startup or authorization. The QNX entropy provider still
+   needs to be validated; the test RNG is deterministic and **not** suitable
+   for deployment.
+3. AP address is prefix + .1; client address is .2. DHCP advertises neither
+   default gateway nor DNS; the generic Ethernet interface does not replace
+   the process's lwIP default netif. DHCP responds only to the current
+   WPA2-authorized Wi-Fi MAC, and lease state is reset on re-association or
+   disconnection. This is not a firewall or proof that the Bluetooth and
+   Wi-Fi peers are the same device. Use a separate provider process and
+   unique session credentials, and explicitly verify peer/session binding.
+4. `cp_wireless_ap_netif` provides the borrowed **lwIP** netif for later
+   listener binding. This is not a QNX POSIX network interface or socket.
+   Before disclosing the AP credentials over the approved Bluetooth stream,
+   start a projection listener bound to that netif and address. The listener
+   and cross-process byte-stream bridge are still missing.
+5. Check `cp_wireless_ap_alive` for RX worker loss, including USB unplug.
+   Stop the listener/stream workers before stopping the AP, then release USB.
+   The station callbacks execute under the radio lock; enqueue notifications
+   rather than calling the controller or joining workers synchronously.
+
+Host tests:
+
+```sh
+sh cpl/tests/run_ap_generic_tests.sh
+TEST_CFLAGS="-fsanitize=undefined -fno-sanitize-recover=all" sh cpl/tests/run_ap_generic_tests.sh
+```
+
+The packet tests exercise actual DHCP reply generation and AP profile
+validation, including unapproved peer, relay, malformed options, lease reset,
+and legacy DHCP. The lifecycle test executes the real controller/MLME with
+fake radio, lwIP and crypto interfaces; it exercises successful AP-only start
+without Apple services, five initialization failure paths, cleanup, USB unplug,
+nonce generation failure and PTK installation failure. The fake mbedTLS
+headers are only selected in that test command. Actual lwIP, RF, WPA2
+cryptography, Android interoperability and QNX target build are not validated
+by these tests.

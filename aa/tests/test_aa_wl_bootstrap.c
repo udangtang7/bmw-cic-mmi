@@ -64,6 +64,15 @@ static void split_and_coalesced(void)
     memcpy(both,start_ok,6); memcpy(both+6,connect_ok,6);
     assert(aa_wl_feed(&b,both,12,20)==1);
     creds_zero(&b);
+    /* A trailing byte after READY must not be silently ignored. */
+    {
+        unsigned char extra[7];
+        begin(&b,&a,0);
+        assert(!aa_wl_feed(&b,request,4,1));
+        assert(!aa_wl_feed(&b,start_ok,6,2));
+        memcpy(extra,connect_ok,6);extra[6]=0;
+        assert(aa_wl_feed(&b,extra,7,3)<0&&b.error==AA_WL_SEQUENCE);
+    }
 }
 static void authorization_and_config(void)
 {

@@ -219,6 +219,7 @@ int aa_wl_feed(struct aa_wl_bootstrap *b, const unsigned char *data,
         if (b->used == b->expected) {
             rc = handle(b);
             wipe(b->rx, b->used); b->used = b->expected = 0;
+            if (rc > 0 && i + 1 < n) return fail(b, AA_WL_SEQUENCE);
             if (rc) return rc;
         }
     }

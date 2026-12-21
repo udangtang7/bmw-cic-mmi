@@ -296,3 +296,93 @@ The next step is a separate radio executable with trusted local control and
 RFCOMM IPC, hardware discovery/ownership, fresh user-approved pairing and
 Wi-Fi MAC enrollment, then target link/runtime validation and HMI integration.
 No fresh pairing, actual wireless AA on a phone, or QNX binary is claimed.
+
+## Local radio IPC and standalone service entry point
+
+The one-shot provider now has a concrete local transport and standalone
+`cic-radio-service` entry point (`cpl/src/radio_service/cp_radio_service_main.c`).
+It calls the original QNX RTL8821CU backend (`cp_rtl_qnx_open/close`), not
+Linux USB APIs. USB handles outlive the session and are released after
+listener, Bluetooth and AP shutdown. The implementation is not linked into
+libcicplay or AAPlugin and is not installed or started automatically.
+
+The supervisor must create three **distinct, connected, private AF_UNIX
+socketpairs** and pass the designated ends to the provider:
+
+1. Control/RFCOMM relay (the other end belongs to the AA bootstrap client).
+2. Raw projection stream (the other end belongs to the AA GAL transport).
+3. Entropy input (trusted supervisor only; never a phone or network service).
+
+The neutral contract in `shared/radio_ipc_wire.h` contains constants only.
+Every control frame has a version, type and 16-bit big-endian length.
+CONFIG is the fixed 121-byte canonical, zero-padded AP configuration; DATA
+is a bounded 1..516-byte generic RFCOMM fragment. The client sends CONFIRM
+only after successful phone status exchange, and waits for ACK before
+entering the projection path. Provider verifies that data flowed in both
+directions, confirms the session, sends ACK and closes control IPC. The
+raw projection stream stays active. The provider does not parse the Android
+Auto protocol, so the trusted client is still an essential authorization
+boundary. There is no pathname listener or connection from an untrusted
+local process; the supervisor must not leak inherited descriptors.
+
+The provider uses fixed buffers, rejects wrong versions/types/lengths and
+incomplete frames, and clears queued credentials after delivery or failure.
+The standalone service stops on cancellation, IPC errors, or session
+revocation and does not auto-restart. The AA-side implementation is
+`aa/src/libcicaa/aa_radio_ipc.{c,h}`, separately linked with AA TCP and
+bootstrap sources. It rejects invalid configuration and missing/incorrect
+ACK, shares a total monotonic deadline across handshake stages, and does
+not return success just because the phone reports a successful bootstrap.
+The AA bootstrap parser additionally rejects trailing bytes in the same
+input buffer after its terminal status message.
+
+### Target deployment contract (not yet a target binary)
+
+The standalone service arguments are:
+
+```text
+cic-radio-service CONTROL_FD PROJECTION_FD ENTROPY_FD BT_MAC WIFI_MAC SDP_UUID_HEX RFCOMM_CHANNEL SSID FW_DIR BOND_DIR TCP_PORT
+```
+
+This is a supervised executable interface, **not** a command to run directly
+on the vehicle today. The launching process must arrange exclusive USB
+ownership (the existing production CarPlay plugin is not modified), supply
+an independently enrolled Bluetooth bond and Wi-Fi station MAC, and select
+a legally usable AP channel. Current defaults are private 192.168.50.0/24,
+channel 36, one session with a 90-second admission deadline. The generic
+service UUID and channel are specified by the launcher.
+
+The existing CIC entropy implementation documents missing /dev/urandom on
+QNX 6.3.2 and a timer-jitter fallback. This experimental service deliberately
+does not use that fallback. It requires exactly 4096 fresh CSPRNG bytes from
+the trusted supervisor before USB acquisition; the source must be genuinely
+cryptographically secure. Bytes are consumed once from a mutex-protected
+pool and erased, with no reuse and failure on exhaustion. Short entropy
+input is rejected before touching USB. This is a conservative temporary
+provisioning contract, not proof that the CIC itself has a secure RNG.
+A target supervisor and secure seed source are still needed.
+
+For the host integration (full checkout, no QNX SDK):
+
+```sh
+sh cpl/tests/run_radio_ipc_tests.sh
+TEST_CFLAGS="-fsanitize=undefined -fno-sanitize-recover=all" sh cpl/tests/run_radio_ipc_tests.sh
+```
+
+The test builds independently linked AA and provider executables, first
+exercising the actual session controller/IPC/byte bridge with simulated radio
+and TCP backends, then running the standalone service entry point as a third
+executable with the same simulated backend. Tests cover fragmented phone
+messages, exact outgoing credential fields, successful control ACK, projection
+bytes, invalid protocol version and length, wrong message type, premature
+confirmation, cancellation, insufficient entropy before USB, invalid
+configuration, missing/incorrect ACK and receive timeout. The deterministic
+entropy bytes in the test are test fixtures only. The actual pinned lwIP
+cross-process projection test remains separate.
+
+No QNX executable or physical USB/radio validation is claimed. Next: link
+the target provider objects with actual QNX USB / lwIP / crypto / firmware
+dependencies, verify AF_UNIX and entropy supply on the CIC, implement a
+supervisor for exclusive radio ownership and reconnect, and implement
+user-approved fresh Bluetooth pairing and Wi-Fi MAC enrollment. Only after
+those steps can AAPlugin and installer enable wireless mode.

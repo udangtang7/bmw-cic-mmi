@@ -178,3 +178,67 @@ nonce generation failure and PTK installation failure. The fake mbedTLS
 headers are only selected in that test command. Actual lwIP, RF, WPA2
 cryptography, Android interoperability and QNX target build are not validated
 by these tests.
+
+## Projection TCP and local IPC bridge (host integration)
+
+The experimental provider's new `cpl/src/radio_service/` code is intentionally
+outside the CarPlay library build's source-directory glob. It does not add
+OS socket imports to the production CarPlay library, and does not link radio
+code into AAPlugin or libcicaa. A future stand-alone radio executable must
+explicitly compile/link the new provider objects and its target IPC backend.
+
+- `cp_projection_listener_open` verifies the borrowed lwIP interface is up,
+  has a private /24 .1 address, and that the configured phone address is .2
+  in that same subnet. It binds **both** the interface via lwIP
+  `SO_BINDTODEVICE` and the exact IPv4 address. It uses no wildcard or
+  OS network descriptor. The pinned lwIP implementation inherits this
+  interface selection into accepted TCP PCBs. Nonblocking admission checks
+  both peer and local endpoint plus a mandatory external authorization
+  callback. A rejected connection is closed, and the first accepted
+  connection consumes the listener.
+- `cp_byte_bridge` forwards two independent ordered streams, with at most
+  16 KiB queued in each direction and no new reads when that direction is
+  backpressured. Short writes preserve their remaining bytes. The single
+  worker must call nonblocking `step` periodically with monotonic time and
+  an external authorization guard. It distinguishes idle, stall,
+  revocation and I/O failure; all terminal outcomes discard pending bytes
+  and require both endpoints to close. There is no half-close/retry
+  across sessions. A live guard is necessary even after admission.
+- `cp_local_byte_io_attach` only accepts a preconnected AF_UNIX stream
+  from trusted IPC setup; the POSIX endpoint is never treated as an lwIP
+  descriptor. It refuses configurations with no safe per-socket/per-call
+  SIGPIPE suppression. The AA process uses its existing `aa_tcp_attach`
+  on the other endpoint. No protocol-specific GPL code is linked into AA;
+  the IPC stream is generic byte transport, not a licensing conclusion.
+- Provider lifecycle still needs to orchestrate fresh AP credentials,
+  approved BT pairing, bootstrap status, the live Wi-Fi association,
+  listener admission and continuous revocation together. Neither the IP
+  restriction nor a DHCP lease proves the Bluetooth/Wi-Fi device identity.
+  Before using this on a vehicle, the provider must supply that policy,
+  establish trusted local IPC (e.g. inherited socketpair), stop the worker
+  on AP/BT loss, and destroy listener/connection before removing the
+  borrowed netif. There is **no** production daemon or installer yet.
+
+Host integration (Linux, pinned submodule):
+```sh
+git submodule update --init cpl/third_party/lwip
+sh cpl/tests/run_projection_tests.sh
+TEST_CFLAGS="-fsanitize=undefined -fno-sanitize-recover=all" sh cpl/tests/run_projection_tests.sh
+```
+
+The test launches two separate actual lwIP stacks at pinned revision
+`77dcd25a72509eb83f72b033d219b1d40cd8eb95`, connected by synthetic Ethernet
+frames via a host datagram socketpair. The AP side has no default route.
+The first TCP connection from the expected address is rejected until the
+policy callback allows it; a subsequent connection is accepted. A third
+process, separately built using AA's real `aa_tcp_attach`, exchanges
+40,001 bytes in one direction and 33,003 in the other, checking every byte.
+Additional tests cover bounded backpressure, partial writes, deadline wrap,
+revocation, invalid endpoint types and closed peer/SIGPIPE.
+
+The sanitizer exposed a pre-existing host-only lwIP alignment issue:
+`MEM_ALIGNMENT` is now 8 on LP64, unchanged at 4 on 32-bit/SH4. This is
+not an RF, QNX, Bluetooth, WPA2, GAL/TLS or Android phone test. The pure
+bridge also compiles to an SDK-free SH4 relocatable object, not a linked
+QNX executable. QNX support for AF_UNIX and safe SIGPIPE handling must be
+verified; unsupported targets fail closed rather than changing HMI signals.

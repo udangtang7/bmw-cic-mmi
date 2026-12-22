@@ -112,3 +112,42 @@ python3 tools/build_cic_probe.py --cc sh4-linux-gnu-gcc --libc /private/libc.so.
 No new installable firmware is produced by these changes; the field-tested
 wired alpha remains intact. QNX radio/USB ABI and secure entropy availability
 remain deployment blockers.
+
+## Independent radio service build (no CarPlay library dependency)
+
+The experimental radio programs no longer link `libcicplay.so`. The provider
+links the existing RTL8821CU driver, generic AP controller, Bluetooth, pinned
+lwIP and minimal mbed TLS AES/SHA1/MD implementation directly. The pairing
+utility links only USB, Bluetooth firmware loader and enrollment/store code.
+The supervisor is independent of both. No HMI, DSP, AirPlay, Bonjour, FAAD2,
+Opus or MFi code/library is required by these executables. Shared network
+utilities still include the existing CDC NCM code for lwIP hooks; it does not
+open the NCM device in the radio service.
+
+`CP_RADIO_AP_ONLY` excludes the CarPlay-specific AP entrypoint, persistent PSK,
+legacy DRBG/clock fallback and Bonjour/CarPlay control callbacks from the
+standalone provider. Legacy CarPlay builds without this define are unchanged.
+The generic Bluetooth service API is still used for authorized peer access.
+
+From the development repository:
+```sh
+git submodule update --init aa/third_party/mbedtls cpl/third_party/lwip
+python3 tools/build_radio_service.py --out /tmp/standalone-radio-host
+python3 tools/verify_radio_service_host.py /tmp/standalone-radio-host
+sh cpl/tests/run_ap_generic_tests.sh
+TEST_CFLAGS="-DCP_RADIO_AP_ONLY" sh cpl/tests/run_ap_generic_tests.sh
+sh cpl/tests/run_projection_tests.sh
+```
+
+The host build links all three executables and checks for required radio
+symbols and absent legacy AP/RNG symbols. Its USB backend intentionally refuses
+hardware access outside QNX. The verification checks usage rejection, short
+entropy rejection BEFORE USB, and refusal of hardware access on Linux.
+The separate regression uses the pinned lwIP stack and verifies 40001 and
+33003 bytes of bidirectional data through TCP/local IPC and the AA transport.
+
+The target build script now uses the same standalone source sets with the
+legacy QNX toolchain, not the Linux USB fallback. It still needs the actual
+QNX USB and socket headers and target libraries. This is a reduced build
+dependency surface, not a fully SDK-free target port. The target linkage and
+radio hardware remain unverified; no 0.2.0 installer is generated yet.

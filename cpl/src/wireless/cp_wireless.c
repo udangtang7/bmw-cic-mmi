@@ -14,14 +14,19 @@
 #include <sys/stat.h>
 #include <time.h>
 
+#ifndef CP_RADIO_AP_ONLY
 #include "mbedtls/ctr_drbg.h"
 #include "mbedtls/entropy.h"
 
 #include "bt/bt_stack.h"
+#endif
+
 #include "cp_log.h"
+#ifndef CP_RADIO_AP_ONLY
 #include "net/cp_ctrl.h"
-#include "net/cp_dhcpd.h"
 #include "net/cp_mdns.h"
+#endif
+#include "net/cp_dhcpd.h"
 #include "net/cp_net_eth.h"
 #include "wireless/ap_mlme.h"
 #include "wireless/ap_wpa2.h"
@@ -102,9 +107,12 @@ struct cp_wireless {
 
     struct cp_net_eth *net;
     struct cp_dhcpd *dhcpd;
+#ifndef CP_RADIO_AP_ONLY
     struct cp_mdns *mdns;
     struct cp_ctrl *ctrl;
     struct bt_stack *bt;
+
+#endif
 
     /* Async TX queue off the lwIP core lock */
     struct tx_item *txq;
@@ -134,9 +142,12 @@ struct cp_wireless {
     pthread_t rx_thread;
     int rx_running;
 
+#ifndef CP_RADIO_AP_ONLY
     mbedtls_entropy_context entropy;
     mbedtls_ctr_drbg_context drbg;
     int rng_ready;
+#endif
+
 };
 
 static uint64_t mono_ms(void)
@@ -146,6 +157,7 @@ static uint64_t mono_ms(void)
     return (uint64_t)ts.tv_sec * 1000ull + (uint64_t)ts.tv_nsec / 1000000ull;
 }
 
+#ifndef CP_RADIO_AP_ONLY
 static void rng_fill(struct cp_wireless *w, uint8_t *out, size_t len)
 {
     if (w->rng_ready && mbedtls_ctr_drbg_random(&w->drbg, out, len) == 0)
@@ -192,6 +204,8 @@ static void load_or_make_psk(struct cp_wireless *w, const char *state_dir)
         }
     }
 }
+
+#endif
 
 /* ---- ap_mlme callbacks ---- */
 
@@ -344,10 +358,13 @@ static int cb_beacon_changed(void *user)
     return rtl8821c_update_beacon(&w->rtl, bcn, blen, tim_off);
 }
 
+#ifndef CP_RADIO_AP_ONLY
 static void cb_rand(void *user, uint8_t *out, size_t len)
 {
     rng_fill((struct cp_wireless *)user, out, len);
 }
+
+#endif
 
 static int cb_rand_checked(void *user, uint8_t *out, size_t len)
 {
@@ -364,13 +381,16 @@ static void cb_sta_authorized(void *user, const uint8_t sta_mac[6])
     if (w->ap_only) {
         cp_dhcpd_set_peer(w->dhcpd, sta_mac);
         LOGI(TAG, "station authorized on isolated AP");
-    } else {
+    }
+#ifndef CP_RADIO_AP_ONLY
+    else {
         LOGI(TAG, "iPhone %02x:%02x:%02x:%02x:%02x:%02x authorized on 5 GHz AP; announcing mDNS",
              sta_mac[0], sta_mac[1], sta_mac[2], sta_mac[3], sta_mac[4], sta_mac[5]);
         if (w->mdns)
             cp_mdns_announce(w->mdns);
         cp_ctrl_joined(w->ctrl);
     }
+#endif
     if (w->cfg.on_sta_authorized)
         w->cfg.on_sta_authorized(w->cfg.user, sta_mac);
 }
@@ -380,12 +400,15 @@ static void cb_sta_disconnected(void *user, const uint8_t sta_mac[6], int why)
     struct cp_wireless *w = user;
     if (w->ap_only)
         cp_dhcpd_set_peer(w->dhcpd, NULL);
+#ifndef CP_RADIO_AP_ONLY
     else
         cp_ctrl_left(w->ctrl);
+#endif
     if (w->cfg.on_sta_disconnected)
         w->cfg.on_sta_disconnected(w->cfg.user, sta_mac, why);
 }
 
+#ifndef CP_RADIO_AP_ONLY
 /* ---- asking the phone to start CarPlay (net/cp_ctrl.h) ---- */
 
 static void cb_ctrl_found(void *user, const struct cp_mdns_ctrl *ctrl)
@@ -409,6 +432,8 @@ static void cb_progress(void *user, const char *text)
     if (w->cfg.on_progress)
         w->cfg.on_progress(w->cfg.user, text);
 }
+
+#endif
 
 /* ---- lwIP TX queue -> writer thread ---- */
 
@@ -592,6 +617,7 @@ static void *rx_thread_main(void *arg)
     return NULL;
 }
 
+#ifndef CP_RADIO_AP_ONLY
 static void on_bt_rfcomm_ready(void *user, struct cp_stream *stream, const char *peer_mac)
 {
     struct cp_wireless *w = user;
@@ -606,6 +632,8 @@ static void on_bt_rfcomm_closed(void *user, const char *peer_mac)
         w->cfg.on_rfcomm_closed(w->cfg.user, peer_mac);
 }
 
+#endif
+
 static const char *g_failed = ""; /* the step the last cp_wireless_start failed at */
 
 const char *cp_wireless_failed_step(void) { return g_failed; }
@@ -619,6 +647,11 @@ static struct cp_wireless *wireless_start(struct rtl_usb *wlan_usb, struct bt_hc
     g_failed = "start";
     if (!wlan_usb || !cfg)
         return NULL;
+#ifdef CP_RADIO_AP_ONLY
+    /* Standalone radio service never enters the legacy CarPlay or RNG path. */
+    if (!ap_plan || !ap_random || bt_usb)
+        return NULL;
+#endif
     w = calloc(1, sizeof(*w));
     if (!w)
         return NULL;
@@ -636,16 +669,21 @@ static struct cp_wireless *wireless_start(struct rtl_usb *wlan_usb, struct bt_hc
     pthread_mutex_init(&w->snd_lock, NULL);
     pthread_cond_init(&w->snd_cond, NULL);
 
+#ifndef CP_RADIO_AP_ONLY
     mbedtls_entropy_init(&w->entropy);
     mbedtls_ctr_drbg_init(&w->drbg);
+#endif
     if (w->ap_only) {
         memcpy(w->passphrase, ap_plan->passphrase, sizeof(ap_plan->passphrase));
-    } else {
+    }
+#ifndef CP_RADIO_AP_ONLY
+    else {
         if (mbedtls_ctr_drbg_seed(&w->drbg, mbedtls_entropy_func, &w->entropy,
                                   (const unsigned char *)"bmw-cic-wifi", 12) == 0)
             w->rng_ready = 1;
         load_or_make_psk(w, cfg->state_dir);
     }
+#endif
 
     /* 1. Initialize RTL8821CU WLAN hardware & firmware. */
     if (rtl8821c_init_dir(&w->rtl, wlan_usb, cfg->fw_dir ? cfg->fw_dir : "/mnt/hbdebug/cpl/fw") !=
@@ -684,9 +722,12 @@ static struct cp_wireless *wireless_start(struct rtl_usb *wlan_usb, struct bt_hc
             cp_ap_secure_clear(&mcfg, sizeof(mcfg));
             goto fail;
         }
-    } else {
+    }
+#ifndef CP_RADIO_AP_ONLY
+    else {
         rng_fill(w, mcfg.gtk, sizeof(mcfg.gtk));
     }
+#endif
     mcfg.channel = w->channel;
     mcfg.bw_mhz = w->bw_mhz;
     mcfg.sta_idle_timeout_ms = 15000;
@@ -701,8 +742,10 @@ static struct cp_wireless *wireless_start(struct rtl_usb *wlan_usb, struct bt_hc
     mops.rx_eth = cb_rx_eth;
     if (w->ap_only)
         mops.rand_bytes_checked = cb_rand_checked;
+#ifndef CP_RADIO_AP_ONLY
     else
         mops.rand_bytes = cb_rand;
+#endif
     mops.on_sta_authorized = cb_sta_authorized;
     mops.on_sta_disconnected = cb_sta_disconnected;
     mops.beacon_changed = cb_beacon_changed;
@@ -779,6 +822,7 @@ static struct cp_wireless *wireless_start(struct rtl_usb *wlan_usb, struct bt_hc
         goto fail;
     }
 
+#ifndef CP_RADIO_AP_ONLY
     if (!w->ap_only) {
         struct cp_mdns_cfg mdcfg;
         memset(&mdcfg, 0, sizeof(mdcfg));
@@ -819,6 +863,8 @@ static struct cp_wireless *wireless_start(struct rtl_usb *wlan_usb, struct bt_hc
             goto fail;
     }
 
+#endif
+
     /* 5. Start WLAN RX thread. */
     if (w->ap_only) {
         g_failed = "AP RX worker";
@@ -831,6 +877,7 @@ static struct cp_wireless *wireless_start(struct rtl_usb *wlan_usb, struct bt_hc
         goto fail;
     w->rx_running = 1;
 
+#ifndef CP_RADIO_AP_ONLY
     /* 6. Start Bluetooth stack (optional if bt_usb != NULL). */
     if (bt_usb) {
         g_failed = "Bluetooth";
@@ -852,6 +899,12 @@ static struct cp_wireless *wireless_start(struct rtl_usb *wlan_usb, struct bt_hc
     LOGI(TAG, "%s transport up: SSID='%s' ch=%u (%u MHz) IP=%s BT=%s", w->ap_only ? "Isolated AP" : "Wireless CarPlay", w->ssid,
          (unsigned)w->channel, (unsigned)w->bw_mhz, cp_net_eth_ipv4_text(w->net),
          w->bt ? bt_stack_mac(w->bt) : "none");
+#endif
+
+#ifdef CP_RADIO_AP_ONLY
+    LOGI(TAG, "Isolated AP up: SSID='%s' ch=%u (%u MHz) IP=%s",
+         w->ssid, (unsigned)w->channel, (unsigned)w->bw_mhz, cp_net_eth_ipv4_text(w->net));
+#endif
     g_failed = "";
     return w;
 
@@ -861,11 +914,14 @@ fail:
     return NULL;
 }
 
+#ifndef CP_RADIO_AP_ONLY
 struct cp_wireless *cp_wireless_start(struct rtl_usb *wlan_usb, struct bt_hci_usb *bt_usb,
                                       const struct cp_wireless_cfg *cfg)
 {
     return wireless_start(wlan_usb, bt_usb, cfg, NULL, NULL);
 }
+
+#endif
 
 struct cp_wireless *cp_wireless_start_ap(struct rtl_usb *wlan_usb,
                                          const struct cp_wireless_ap_cfg *cfg)
@@ -928,16 +984,20 @@ void cp_wireless_stop(struct cp_wireless *w)
     } else {
         w->stop = 1;
     }
+#ifndef CP_RADIO_AP_ONLY
     if (w->bt) {
         bt_stack_stop(w->bt);
         w->bt = NULL;
     }
+#endif
+
     if (w->rx_running) {
         pthread_join(w->rx_thread, NULL);
         w->rx_running = 0;
     }
     free(w->rx_buf);
     w->rx_buf = NULL;
+#ifndef CP_RADIO_AP_ONLY
     /* After the RX thread, which is what calls cp_ctrl_joined, _left and _found. */
     if (!w->ap_only)
         cp_ctrl_stop(w->ctrl);
@@ -946,6 +1006,8 @@ void cp_wireless_stop(struct cp_wireless *w)
         cp_mdns_stop(w->mdns);
         w->mdns = NULL;
     }
+#endif
+
     if (w->dhcpd) {
         cp_dhcpd_stop(w->dhcpd);
         w->dhcpd = NULL;
@@ -982,8 +1044,10 @@ void cp_wireless_stop(struct cp_wireless *w)
         rtl8821c_deinit(&w->rtl);
     }
     ap_mlme_free(&w->mlme); /* zeroed by calloc if the start failed before ap_mlme_init */
+#ifndef CP_RADIO_AP_ONLY
     mbedtls_ctr_drbg_free(&w->drbg);
     mbedtls_entropy_free(&w->entropy);
+#endif
     pthread_cond_destroy(&w->tx_cond);
     pthread_mutex_destroy(&w->tx_lock);
     pthread_cond_destroy(&w->snd_cond);
@@ -996,10 +1060,13 @@ void cp_wireless_stop(struct cp_wireless *w)
 const char *cp_wireless_ssid(const struct cp_wireless *w) { return w ? w->ssid : ""; }
 const char *cp_wireless_passphrase(const struct cp_wireless *w) { return w ? w->passphrase : ""; }
 const uint8_t *cp_wireless_bssid(const struct cp_wireless *w) { return w ? w->bssid : NULL; }
+#ifndef CP_RADIO_AP_ONLY
 const char *cp_wireless_bt_mac(const struct cp_wireless *w)
 {
     return (w && w->bt) ? bt_stack_mac(w->bt) : "";
 }
+#endif
+
 const char *cp_wireless_ipv4(const struct cp_wireless *w)
 {
     return (w && w->net) ? cp_net_eth_ipv4_text(w->net) : "";
@@ -1010,6 +1077,7 @@ const char *cp_wireless_ipv6(const struct cp_wireless *w)
 }
 int cp_wireless_channel(const struct cp_wireless *w) { return w ? (int)w->channel : 36; }
 
+#ifndef CP_RADIO_AP_ONLY
 int cp_wireless_page_phone(struct cp_wireless *w, int force)
 {
     return (w && w->bt) ? bt_stack_page_bonded(w->bt, force) : -1;
@@ -1032,3 +1100,4 @@ void cp_wireless_clear_manual_disconnect(struct cp_wireless *w)
     if (w && w->bt)
         bt_stack_clear_manual_disconnect(w->bt);
 }
+#endif

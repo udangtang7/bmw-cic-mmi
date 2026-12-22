@@ -67,6 +67,9 @@ private:
 }
 
 #include "aap_paths.h"
+#ifndef AAP_ALPHA_FORCE_HU
+#define AAP_ALPHA_FORCE_HU 0
+#endif
 
 /* QNX 6.3 libc (no C++ runtime headers available for this target). */
 extern "C" {
@@ -184,7 +187,8 @@ struct UiGuard {
  * es/de/fr/it/nl/pt still show) and '?' for anything else. */
 typedef void (*U16Ctor)(void*, const unsigned short*);
 typedef void (*U16Dtor)(void*);
-static struct { U16Ctor ctor; U16Dtor dtor; } g_u16;   /* .bss: 0 until u16_init() */
+typedef void (*U16Update)(bmw::PluginApp*, unsigned, const bmw::BasicString<unsigned short>&);
+static struct { U16Ctor ctor; U16Dtor dtor; U16Update update; } g_u16;   /* .bss: 0 until u16_init() */
 static unsigned utf8_next(const unsigned char** pp) {
     const unsigned char* p = *pp; unsigned c = *p++;
     if (c >= 0xc0u && c < 0xe0u && (p[0] & 0xc0u) == 0x80u) { c = ((c & 0x1fu) << 6) | (p[0] & 0x3fu); p += 1; }
@@ -198,18 +202,19 @@ static void u16_init() {
     if (self) {
         g_u16.ctor = (U16Ctor)dlsym(self, "_ZN3bmw11BasicStringItEC1EPKt");
         g_u16.dtor = (U16Dtor)dlsym(self, "_ZN3bmw11BasicStringItED1Ev");
+        g_u16.update = (U16Update)dlsym(self, "_ZN3bmw9PluginApp11updateModelEjRKNS_11BasicStringItEE");
     }
 }
 static void ui(bmw::PluginApp* a, unsigned m, const char* v) {
     v = tr(v);
     const unsigned char* p = reinterpret_cast<const unsigned char*>(v ? v : "");
-    if (g_u16.ctor && g_u16.dtor) {
+    if (g_u16.ctor && g_u16.dtor && g_u16.update) {
         unsigned short w[200]; unsigned n = 0;
         while (*p && n + 1 < sizeof w / sizeof w[0]) w[n++] = (unsigned short)utf8_next(&p);
         w[n] = 0;
         unsigned ws[4] = {0, 0, 0, 0};          /* bmw::BasicString<unsigned short> (one pointer) */
         g_u16.ctor(ws, w);
-        { UiGuard g; a->updateModel(m, *reinterpret_cast<const bmw::BasicString<unsigned short>*>(ws)); }
+        { UiGuard g; g_u16.update(a, m, *reinterpret_cast<const bmw::BasicString<unsigned short>*>(ws)); }
         g_u16.dtor(ws);
         return;
     }
@@ -1296,7 +1301,7 @@ static bool onConnect(void* obj, const bmw::Parcel&) {
  * favourite button), on Connect and after every button press. It also re-reads the
  * audio mode for the next display start. */
 static void status_line(bmw::PluginApp* app) {
-    g_lang = aap_lang_select(g_lang_raw, file_exists(AAP_LANG_HU_ON));
+    g_lang = aap_lang_select(g_lang_raw, file_exists(AAP_LANG_HU_ON) || AAP_ALPHA_FORCE_HU);
     static const char* const kMode[MODE_COUNT] = {"Normal", "Centred", "Left", "Right", "Stretched", "Full screen"};
     g_iba_keep_audio = file_exists(AAP_AAUDIO_ON);
     static const char* const kBtnText[] = {"Connect", "Disconnect", "Zoom Mode", "Switch Audio", "Logging", "Autoconnect"};
@@ -1435,7 +1440,7 @@ static bool onLanguage(void* obj, const bmw::Parcel& parcel) {
     if ((int)v != g_lang_raw) {
         g_lang_raw = (int)v;
         alog_val("CIC language (mmi.language)", (int)v);
-        int l = aap_lang_select((int)v, file_exists(AAP_LANG_HU_ON));
+        int l = aap_lang_select((int)v, file_exists(AAP_LANG_HU_ON) || AAP_ALPHA_FORCE_HU);
         if (l != g_lang) { g_lang = l; if (obj) status_line(static_cast<bmw::PluginApp*>(obj)); }
     }
     return true;

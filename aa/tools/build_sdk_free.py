@@ -156,7 +156,7 @@ def build(args):
         work = Path(workdir)
         obj = work / "AAPlugin.o"
         version = run(cc, "--version").splitlines()[0]
-        run(cc, *FLAGS, "-I" + str(ROOT / "src/plugin"),
+        run(cc, *FLAGS, *(["-DAAP_ALPHA_FORCE_HU=1"] if args.alpha_hungarian else []), "-I" + str(ROOT / "src/plugin"),
             "-I" + str(ROOT / "src/common"), "-c", ROOT / "src/plugin/AAPlugin.cpp", "-o", obj)
         und = imports(nm, obj)
         check_imports(und, allowed)
@@ -199,6 +199,7 @@ def main():
     parser.add_argument("--prefix", default="sh4-linux-gnu-")
     parser.add_argument("--cxx", help="C++ cross compiler (default: PREFIXg++)")
     parser.add_argument("--reference", type=Path, help="Existing AAPlugin.so for static ABI comparison")
+    parser.add_argument("--alpha-hungarian", action="store_true", help="Force Hungarian text for the isolated HMI alpha build")
     parser.add_argument("--out", type=Path, default=ROOT / "out/sdk-free-experimental")
     parser.add_argument("--experimental", action="store_true", required=True,
                         help="Acknowledge this is not a deployable plugin")

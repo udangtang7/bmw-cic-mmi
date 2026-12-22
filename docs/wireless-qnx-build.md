@@ -272,3 +272,53 @@ Public references:
 - https://get.qnx.com/developers/docs/6.3.2/ddk_en/usb/usbd_attach.html
 - https://get.qnx.com/developers/docs/6.3.2/ddk_en/usb/usbd_setup_bulk.html
 - https://get.qnx.com/developers/docs/6.3.2/ddk_en/usb/usbd_setup_interrupt.html
+
+## SDK-free radio engine
+
+The next native layer combines the actual RTL8821CU USB transport, AP MLME,
+WPA2 crypto, Bluetooth HCI/L2CAP/SDP/RFCOMM and pairing state machine,
+peer-bound DHCP, and pinned lwIP TCP/IP sources in one SH4 DSO. It uses
+a standalone lwIP initialization/checksum implementation, without the
+legacy NCM driver, its hardware timing accesses, or CarPlay codecs.
+The independent host/SDK provider now uses the same smaller network core.
+
+```sh
+python3 tools/build_radio_sh4.py --cc sh4-linux-gnu-gcc \
+  --libc /private/libc.so.2 --baseline /private/libcicaa.so \
+  --radio-engine --out /tmp/rtl-sh4-engine
+python3 tools/test_sh4_div32.py
+```
+
+Actual result: `libcic_radio_engine.experimental.so`, 313136 bytes,
+SHA256 `b90fe3b2dff9250503dec2dbf58109a7c9fba2ad6fb5f0945fdab01fdc336aab`.
+61 C sources and one local SH4 integer division assembly helper;
+80 direct imports (61 libc, all found in private field dump, 19 USB),
+84 exported functions. SysV hash, SH4 relative and jump-slot relocations.
+The division helper is checked through a narrowly scoped opcode interpreter
+(2084 signed/unsigned vectors, register preservation); this is not QNX or
+whole CPU runtime verification. The existing `__udivdi3` is resolved from
+the target libc; actual calling compatibility still needs target checking.
+The older/newer GCC division helper naming conflict is not solved with a fake
+export or runtime linker stub.
+
+ABI declarations are deliberately narrow and independently written.
+The QNX mutex/condition initialization, once layout, thread attributes
+(storage provided as oversized, explicitly aligned buffers), signal mask,
+errno and time values used in this build still require live validation.
+References for data layout/value review:
+- https://github.com/vocho/openqnx/blob/master/trunk/lib/c/public/pthread.h
+- https://github.com/vocho/openqnx/blob/master/trunk/lib/c/public/signal.h
+- https://github.com/vocho/openqnx/blob/master/trunk/lib/c/public/errno.h
+
+Host validation: independent provider, pairing executable and supervisor
+linked; four startup/entropy/host USB refusal tests passed; the synthetic
+Ethernet integration uses the actual new network core and verified 40001 /
+33003 bytes through pinned lwIP and the independent AA IPC transport.
+Generic Bluetooth and AP/peer-bound DHCP regressions passed.
+
+Remaining: the native process launch, guarded bond-file storage, QNX
+AF_UNIX socket ABI, provider IPC and actual AA backend still need target
+linkage. The SDK-free engine is not an executable service or HMI plug-in.
+The real USB library export audit (interrupt endpoint) and on-car execution
+are not completed; no radio activation, new 0.2 installer or overwrite of the
+tested 0.1.1 alpha is authorized by this build.

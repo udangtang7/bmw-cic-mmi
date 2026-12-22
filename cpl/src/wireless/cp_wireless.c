@@ -803,12 +803,14 @@ static struct cp_wireless *wireless_start(struct rtl_usb *wlan_usb, struct bt_hc
         goto fail;
 
     /* 4. Start DHCPv4 server & mDNS responder. */
-    struct cp_dhcpd_cfg dcfg = {
-        .server_ip = {192, 168, 50, 1},
-        .client_ip = {192, 168, 50, 2},
-        .netmask = {255, 255, 255, 0},
-        .lease_sec = 86400,
-    };
+    struct cp_dhcpd_cfg dcfg;
+    memset(&dcfg,0,sizeof(dcfg));
+    dcfg.server_ip[0]=dcfg.client_ip[0]=192;
+    dcfg.server_ip[1]=dcfg.client_ip[1]=168;
+    dcfg.server_ip[2]=dcfg.client_ip[2]=50;
+    dcfg.server_ip[3]=1; dcfg.client_ip[3]=2;
+    dcfg.netmask[0]=dcfg.netmask[1]=dcfg.netmask[2]=255;
+    dcfg.lease_sec=86400;
     if (w->ap_only) {
         memcpy(dcfg.server_ip, ap_plan->server_ip, 4);
         memcpy(dcfg.client_ip, ap_plan->client_ip, 4);

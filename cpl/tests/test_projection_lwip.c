@@ -21,20 +21,8 @@
 #define OUT_BYTES 33003
 #define TEST_PORT 5288
 
-/* Repository hooks, without production diagnostics/ACK optimizations. */
-u16_t lwip_standard_chksum(const void *p,int len);
-unsigned short cp_lwip_chksum(const void *p,int len){return lwip_standard_chksum(p,len);}
-void cp_net_ack_hook(struct tcp_pcb *p){(void)p;}
-
+#include "net/cp_net.h"
 struct wire {struct netif n;int fd,stop;pthread_t rx;};
-static pthread_mutex_t init_lock=PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t init_cond=PTHREAD_COND_INITIALIZER;
-static int init_done;
-static void ready(void *unused)
-{
-    (void)unused;pthread_mutex_lock(&init_lock);init_done=1;
-    pthread_cond_signal(&init_cond);pthread_mutex_unlock(&init_lock);
-}
 static uint32_t now_ms(void)
 {
     struct timespec t;assert(!clock_gettime(CLOCK_MONOTONIC,&t));
@@ -74,9 +62,8 @@ static void start_wire(struct wire *w,int fd,unsigned host)
     ip4_addr_t ip,mask,gw;
     memset(w,0,sizeof *w);w->fd=fd;
     IP4_ADDR(&ip,192,168,50,host);IP4_ADDR(&mask,255,255,255,0);IP4_ADDR(&gw,0,0,0,0);
-    tcpip_init(ready,NULL);
-    pthread_mutex_lock(&init_lock);while(!init_done)pthread_cond_wait(&init_cond,&init_lock);
-    pthread_mutex_unlock(&init_lock);
+    assert(cp_net_init()==0);
+    assert(cp_net_init()==0);
     LOCK_TCPIP_CORE();
     assert(netif_add(&w->n,&ip,&mask,&gw,w,setup,ethernet_input));
     w->n.hwaddr[0]=2;w->n.hwaddr[5]=(uint8_t)host;

@@ -11,3 +11,7 @@ void cp_log(enum cp_log_level level,const char *tag,const char *fmt,...)
 #include <stddef.h>
 void mbedtls_platform_zeroize(void *ptr,size_t len)
 {volatile unsigned char *p=ptr;while(len--)*p++=0;}
+
+void cp_log_hex(enum cp_log_level level,const char *tag,const char *label,
+                const uint8_t *data,size_t len,size_t max)
+{(void)level;(void)tag;(void)label;(void)data;(void)len;(void)max;}

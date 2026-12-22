@@ -409,3 +409,113 @@ its HMI launcher (without global SIGPIPE changes), verify socket/USB
 provider ABI, native secure entropy availability and actual supported
 adapter/phone association. Keep the existing working wired alpha intact;
 no 0.2 installation package is produced by this step.
+
+## SDK-free native AA backend and persistent entropy
+
+The actual AA GAL/session implementation, pinned mbed TLS 3.6.7 (with
+the existing X.509 UTC-offset patch), wired USB path, media-audio/video
+shared-memory rings, wireless bootstrap/runtime and HMI supervisor
+launcher now cross-link as one native DSO. This is not a mock AA client.
+
+```sh
+python3 tools/build_aa_backend_sh4.py --cc sh4-linux-gnu-gcc \
+  --libc /private/libc.so.2 --baseline /private/libcicaa.so \
+  --out /tmp/aa-backend
+python3 tools/build_radio_process_sh4.py --cc sh4-linux-gnu-gcc \
+  --libc /private/libc.so.2 --baseline /private/libcicaa.so \
+  --out /tmp/rtl-sh4-processes
+python3 tools/test_sh4_aa_helpers.py
+python3 tools/test_radio_seed.py
+```
+
+Actual final build results (the C1A private libc and reference from the
+earlier field dump; no proprietary dump is included in Git):
+
+| Component | Bytes | libc imports | USB imports | socket imports |
+| --- | ---: | ---: | ---: | ---: |
+| libcicaa.experimental.so | 237656 | 60 | 18 | 5 |
+| cic_radio_provider.experimental | 325912 | 80 | 19 | 4 |
+| cic_radio_supervisor.experimental | 30256 | 42 | 0 | 4 |
+| cic_radio_pair.experimental | 30880 | 46 | 19 | 0 |
+
+Backend SHA256: `f2f5222652dbc49195e7c04d3cd063b1bb9dcb46604fd390209a6fb6036610b0`.
+Seed-capable supervisor SHA256:
+`252ce757bfdd586d35268b740fc6f8b9da3d1f37eafc70cef290ce96be3d6742`.
+Provider and pairing executable hashes are unchanged from the previous
+section. All direct libc imports match the field libc. The DSO's loader
+alignment, ELF flags and relocation types match the reference, with no
+new dynamic tags or Linux symbol versions. The nine wired and six radio
+HMI entry points are present, including actual linked aa_session,
+mbedtls_ssl_handshake and radio_seed_generate implementation symbols.
+The other library exports are deliberately hidden. The link-time-only
+trap providers are temporary files and never emitted as runtime libraries.
+
+The narrow ABI adds QNX mmap protection constants, the native spawn
+inheritance layout with static assertions, and the condition initializer
+`{0xfffffffb,0xffffffff}` confirmed from the actual wired reference
+data. The USB host-controller diagnostic is omitted rather than inventing
+an HCD information struct. The legacy SIGPIPE path uses a thread-local
+block/check/send/drain/restore sequence, not a process-wide handler
+change. UNIX peer address and socket type lengths are checked before
+use. SH4 CLZ, CTZ and aligned 12-byte-copy compiler helpers passed 2168
+narrow opcode tests including register preservation. This is not a whole
+CPU emulator or QNX runtime test.
+
+Public ABI references:
+- https://www.qnx.org/developers/docs/6.3.2/neutrino/lib_ref/s/spawn.html
+- https://myqnx.com/developers/docs/6.3.2/neutrino/lib_ref/m/mmap.html
+- https://github.com/vocho/openqnx/blob/master/trunk/lib/c/public/spawn.h
+- https://github.com/vocho/openqnx/blob/master/trunk/lib/c/public/sys/mman.h
+- https://github.com/vocho/openqnx/blob/master/trunk/lib/c/public/sys/target_nto.h
+
+### Secure entropy on old CIC images
+
+The field log says that both random devices were absent. The SDK-free
+backend does not emulate ClockCycles or silently substitute timing jitter.
+When system random devices are absent, it and the seeded supervisor use
+an existing exact 32-byte owner-only regular file at
+`/mnt/hbdebug/aap/radio/entropy.bin` (the supervisor derives the sibling
+path of its lock file). A missing or malformed seed fails closed.
+The existing wired production alpha is not replaced.
+
+The eventual installer must provision an independent random seed per
+unit by generating it on a trusted host, e.g.:
+
+```sh
+python3 tools/provision_radio_seed.py entropy.bin
+```
+
+The host tool exclusively creates a 0600 file; it must never be embedded
+in a release zip, published, reused on another unit, or restored from a
+backup. Transfer only to the 0700 owned radio directory, set mode 0600
+on the target, and remove temporary transfer copies. This step is **not**
+performed by the current experimental build. No actual user seed was
+generated.
+
+The shared module locks the complete existing seed file, checks owner,
+mode, inode, device, link count and size, derives the next secret state
+using domain-separated HMAC-SHA256 and writes/fsyncs/verifies it before
+returning HKDF-Expand output from the old secret. It never outputs a
+pool on failed persistence. WPA2 and TLS get separately drawn pools.
+This is a provisioned deterministic generator: security assumes an
+unpredictable host seed, trusted local filesystem, durable fsync and no
+disk rollback; it is not fresh hardware entropy and cannot recover from
+seed compromise without trusted reprovisioning. CIC durability semantics
+need real device validation.
+
+Host regression: four independent HMAC/HKDF reference vectors, private
+state/lock validation, fsync failure withholding, actual supervisor
+system-random-missing fallback, SIGPIPE default disposition and pending
+signal preservation, wired/wireless auto selection, malformed IPC and
+cleanup passed. Real phone/radio, target entropy persistence and QNX
+process startup remain unverified.
+
+**Release restrictions:** SDK-free build omits the microphone/voice
+io-audio path because the field libcicaa does not import libasound and
+the asound ABI was not dumped. Media-audio ring code is present;
+microphone and speech playback are explicitly unavailable in this
+candidate. Do not silently substitute it for the working wired version.
+The actual libsocket.so.2 and libusbdi.so.2 must still be audited and the
+combined HMI/backend/radio validated. No 0.2.0 installation zip is
+generated. The next installer must retain the previous wired version,
+stage the new files, perform loader/preflight checks and support rollback.

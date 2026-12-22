@@ -16,9 +16,9 @@ static int local_socket(int fd)
 {
 #ifdef AF_UNIX
     struct sockaddr_storage p;socklen_t n=sizeof(p),tn;int type;
-    tn=sizeof(type);
-    return getpeername(fd,(struct sockaddr *)&p,&n)==0&&p.ss_family==AF_UNIX&&
-        getsockopt(fd,SOL_SOCKET,SO_TYPE,&type,&tn)==0&&type==SOCK_STREAM;
+    memset(&p,0,sizeof(p));tn=sizeof(type);
+    return getpeername(fd,(struct sockaddr *)&p,&n)==0&&n>=2&&p.ss_family==AF_UNIX&&
+        getsockopt(fd,SOL_SOCKET,SO_TYPE,&type,&tn)==0&&tn==sizeof(type)&&type==SOCK_STREAM;
 #else
     (void)fd;return 0;
 #endif

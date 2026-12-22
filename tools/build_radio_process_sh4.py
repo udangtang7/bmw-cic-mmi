@@ -18,7 +18,7 @@ POSIX_IMPORTS={"_exit","_init_libc","open","close","read","write","fcntl",
                "poll","stat64","lstat64","fstat64","geteuid","access","mkstemp",
                "fchmod","fsync","link","unlink","sigaction","sigemptyset",
                "sigaddset","sigprocmask","signal","kill","waitpid","fork","execv",
-               "pipe","sysconf","isatty","tcflush","__divdi3","__moddi3","__umoddi3"}
+               "pipe","sysconf","lseek","strcpy","strrchr","isatty","tcflush","__divdi3","__moddi3","__umoddi3"}
 def build(a):
     if a.out.exists():raise ValueError("use a new output directory")
     libc=info(a.libc)
@@ -41,7 +41,8 @@ def build(a):
     # IPC, projection listener, bond store and session entry point.
     programs={"cic_radio_provider":[p for p in provider_sources(a.mbedtls.resolve()) if p.name!="cp_log.c"]
               +[ROOT/"tools/portable-core/protocol_log.c"],
-              "cic_radio_supervisor":SUPERVISOR,
+              "cic_radio_supervisor":SUPERVISOR+[ROOT/"shared/radio_seed.c",ABI/"aa_zeroize.c"]+
+                  [a.mbedtls/"library"/(n+".c") for n in ("md","sha1","sha256","constant_time","platform_util")],
               "cic_radio_pair":[p for p in PAIR if p.name!="cp_log.c"]+[ROOT/"tools/portable-core/protocol_log.c"]}
     result={}
     with tempfile.TemporaryDirectory() as td:
@@ -52,6 +53,8 @@ def build(a):
             for i,source in enumerate(sources):
                 obj=w/f"{i}.o"
                 extra=["-Wno-unused-parameter","-Wno-unused-variable"] if "third_party/lwip" in str(source) else []
+                if name.endswith("supervisor"):
+                    extra+=["-DCIC_RADIO_SEEDED_ENTROPY","-DMBEDTLS_SHA256_C"]
                 run(a.cc,*flags,*extra,"-c",source,"-o",obj);objs.append(obj)
             for source in ("start.S","div32.S"):
                 obj=w/(source+".o")

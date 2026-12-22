@@ -24,4 +24,10 @@ int sigprocmask(int,const sigset_t *,sigset_t *);
 cic_signal_handler signal(int,cic_signal_handler);
 int kill(int,int);
 typedef char sigaction_size_check[sizeof(struct sigaction)==16?1:-1];
+#define SIG_BLOCK 0
+struct cic_siginfo;
+int sigpending(sigset_t *);
+int sigismember(const sigset_t *,int);
+struct timespec;
+int sigtimedwait(const sigset_t *,struct cic_siginfo *,const struct timespec *);
 #endif

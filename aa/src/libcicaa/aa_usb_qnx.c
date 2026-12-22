@@ -264,7 +264,9 @@ static int inventory_connect(aa_log_fn lg)
     static usbd_device_ident_t any = {USBD_CONNECT_WILDCARD, USBD_CONNECT_WILDCARD, USBD_CONNECT_WILDCARD,
                                USBD_CONNECT_WILDCARD, USBD_CONNECT_WILDCARD};
     usbd_connect_parm_t cp;
+#ifndef CICAA_SDK_FREE
     usbd_hcd_info_t hi;
+#endif
     int rc;
     if(g_conn)return -1;
     pthread_mutex_lock(&g_mx);g_ninst=g_inventory_overflow=0;pthread_mutex_unlock(&g_mx);
@@ -276,9 +278,11 @@ static int inventory_connect(aa_log_fn lg)
     rc = usbd_connect(&cp, &g_conn);
     lg("USB usbd_connect rc=%d (%s)", rc, rc ? strerror(rc) : "ok");
     if (rc) return -1;
+#ifndef CICAA_SDK_FREE
     memset(&hi, 0, sizeof hi);
     if (usbd_hcd_info(g_conn, &hi) == 0)
         lg("USB hcd ctrl=%.8s caps=0x%x ndev=%d", hi.controller, (unsigned)hi.capabilities, hi.ndev);
+#endif
     sleep(1);   /* let existing devices be reported (1 s is enough; was 2) */
     return 0;
 }

@@ -24,7 +24,11 @@
 #include <pthread.h>
 #include "aa_core.h"
 #include "aa_usb.h"
+#ifndef CICAA_SDK_FREE
 #include "cic_entropy.h"
+#else
+#include "radio_seed.h"
+#endif
 #include "aap_paths.h"
 #ifdef CICAA_EXPERIMENTAL_RADIO
 #include "aa_radio_runtime.h"
@@ -142,7 +146,16 @@ int cicaa_entropy(void *d, unsigned char *o, size_t n, size_t *olen)
     fd = open("/dev/urandom", O_RDONLY);
     if (fd < 0) fd = open("/dev/random", O_RDONLY);
     /* The CIC has no random device: timing jitter, chained through a RAM-only seed. */
-    if (fd < 0) return cic_jitter_entropy(AAP_SEED, o, n, olen);
+    if (fd < 0) {
+#ifdef CICAA_SDK_FREE
+        /* The installed CIC often lacks random devices. Only a provisioned,
+         * durably ratcheted CSPRNG seed is accepted in the cross-build. */
+        if(radio_seed_generate(AAP_DIR "/radio/entropy.bin",o,n))return -0x003C;
+        *olen=n;return 0;
+#else
+        return cic_jitter_entropy(AAP_SEED, o, n, olen);
+#endif
+    }
     r = read(fd, o, n);
     close(fd);
     if (r <= 0) return -0x003C;

@@ -92,4 +92,7 @@ ABI_ASSERT(funcs_size,sizeof(usbd_funcs_t)==16);
 ABI_ASSERT(ep_mps,offsetof(cic_endpoint_descriptor_t,wMaxPacketSize)==4);
 #undef ABI_ASSERT
 #endif
+#define USB_TYPE_VENDOR 0x40
+#define USB_RECIPIENT_DEVICE 0
+#define USBD_CONNECT_WAIT 5
 #endif

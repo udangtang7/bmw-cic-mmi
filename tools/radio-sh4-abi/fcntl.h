@@ -30,4 +30,7 @@ typedef char flock_start_check[offsetof(struct flock,l_start)==8?1:-1];
 typedef char flock_pid_check[offsetof(struct flock,l_pid)==24?1:-1];
 int open(const char *,int,...);
 int fcntl(int,int,...);
+#define O_WRONLY 1
+#define O_APPEND 0010
+#define O_TRUNC 01000
 #endif

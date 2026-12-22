@@ -7,10 +7,48 @@
 #include <sys/socket.h>
 #include <time.h>
 
-#ifdef MSG_NOSIGNAL
-#define AA_SEND_FLAGS MSG_NOSIGNAL
+/* Old Neutrino may have neither MSG_NOSIGNAL nor SO_NOSIGPIPE.
+ * POSIX thread-local block/drain avoids changing HmiMain's disposition.
+ * Do not consume a signal that was already pending when we entered. */
+#if defined(AA_TCP_FORCE_THREAD_SIGPIPE) || (!defined(MSG_NOSIGNAL) && !defined(SO_NOSIGPIPE))
+#define AA_TCP_THREAD_SIGPIPE 1
+#include <signal.h>
+#include <pthread.h>
+static int send_safe(int fd,const void *buf,size_t len)
+{
+    sigset_t pipe,old,pending;
+    struct timespec zero={0,0};
+    int n,err,was_pending,rc;
+    if(sigemptyset(&pipe)||sigaddset(&pipe,SIGPIPE))return -1;
+    rc=pthread_sigmask(SIG_BLOCK,&pipe,&old);
+    if(rc){errno=rc;return -1;}
+    if(sigpending(&pending))goto restore_error;
+    was_pending=sigismember(&pending,SIGPIPE);
+    if(was_pending<0)goto restore_error;
+    n=(int)send(fd,buf,len,0);err=errno;
+    if(n<0&&err==EPIPE&&!was_pending){
+        do{rc=sigtimedwait(&pipe,NULL,&zero);}while(rc<0&&errno==EINTR);
+        /* EAGAIN is normal when SIGPIPE was ignored or not generated.
+         * On an unexpected drain failure leave this thread masked rather
+         * than deliver a potentially fatal pending signal on restoration. */
+        if(rc<0&&errno!=EAGAIN)return -1;
+    }
+    rc=pthread_sigmask(SIG_SETMASK,&old,NULL);
+    if(rc){errno=rc;return -1;}
+    errno=err;return n;
+restore_error:
+    err=errno;rc=pthread_sigmask(SIG_SETMASK,&old,NULL);
+    errno=rc?rc:err;return -1;
+}
 #else
-#define AA_SEND_FLAGS 0
+static int send_safe(int fd,const void *buf,size_t len)
+{
+#ifdef MSG_NOSIGNAL
+    return (int)send(fd,buf,len,MSG_NOSIGNAL);
+#else
+    return (int)send(fd,buf,len,0);
+#endif
+}
 #endif
 
 static int64_t monotonic_ms(void)
@@ -57,7 +95,7 @@ static int tcp_send(void *opaque, const unsigned char *buf, int n)
         if (now >= deadline) { errno = ETIMEDOUT; return -1; }
         rc = wait_fd(ctx->fd, POLLOUT, deadline);
         if (rc <= 0) { if (!rc) errno = ETIMEDOUT; return -1; }
-        rc = (int)send(ctx->fd, buf + sent, (size_t)(n - sent), AA_SEND_FLAGS);
+        rc = send_safe(ctx->fd, buf + sent, (size_t)(n - sent));
         if (rc > 0) { sent += rc; continue; }
         if (rc < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) continue;
         if (!rc) errno = EPIPE;
@@ -93,16 +131,10 @@ int aa_tcp_attach(struct aa_tcp *ctx, int fd, int send_timeout_ms,
     socklen_t peerlen = sizeof peer;
     if (!ctx || !transport || fd < 0 || send_timeout_ms <= 0) { errno = EINVAL; return -1; }
     if (getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &len) != 0) return -1;
-    if (type != SOCK_STREAM) { errno = EINVAL; return -1; }
+    if (len != sizeof type || type != SOCK_STREAM) { errno = EINVAL; return -1; }
     if (getpeername(fd, (struct sockaddr *)&peer, &peerlen) != 0) return -1;
-#ifndef MSG_NOSIGNAL
-#ifdef SO_NOSIGPIPE
+#if !defined(AA_TCP_THREAD_SIGPIPE) && !defined(MSG_NOSIGNAL) && defined(SO_NOSIGPIPE)
     { int one = 1; if (setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one) != 0) return -1; }
-#else
-    /* Never change the CIC HMI's process-global SIGPIPE policy. */
-    errno = ENOTSUP;
-    return -1;
-#endif
 #endif
     flags = fcntl(fd, F_GETFL, 0);
     if (flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0) return -1;

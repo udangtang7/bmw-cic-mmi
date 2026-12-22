@@ -95,9 +95,9 @@ int aa_radio_launch_open(struct aa_radio_launch *l,const struct aa_radio_launch_
        !secure_executable(c->args[0])||!secure_executable(c->args[1])||cloexec(source))goto done;
     if(S_ISSOCK(st.st_mode)){
         struct sockaddr_storage peer;socklen_t n=sizeof(peer),tn;int type;
-        tn=sizeof(type);
-        if(getpeername(source,(struct sockaddr *)&peer,&n)||peer.ss_family!=AF_UNIX||
-           getsockopt(source,SOL_SOCKET,SO_TYPE,&type,&tn)||type!=SOCK_STREAM)goto done;
+        memset(&peer,0,sizeof(peer));tn=sizeof(type);
+        if(getpeername(source,(struct sockaddr *)&peer,&n)||n<2||peer.ss_family!=AF_UNIX||
+           getsockopt(source,SOL_SOCKET,SO_TYPE,&type,&tn)||tn!=sizeof(type)||type!=SOCK_STREAM)goto done;
     }else{
         int flags=fcntl(source,F_GETFL,0);
         if(flags<0||(flags&O_ACCMODE)!=O_RDONLY)goto done;

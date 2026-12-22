@@ -47,4 +47,5 @@ int pthread_attr_init(pthread_attr_t *);
 int pthread_attr_destroy(pthread_attr_t *);
 int pthread_attr_setdetachstate(pthread_attr_t *,int);
 int pthread_attr_setstacksize(pthread_attr_t *,__SIZE_TYPE__);
+#define PTHREAD_COND_INITIALIZER {0xfffffffbu,0xffffffffu}
 #endif

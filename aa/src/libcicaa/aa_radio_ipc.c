@@ -119,8 +119,9 @@ int aa_radio_ipc_bootstrap(int fd,unsigned timeout,int (*guard)(void *),void *u,
     int rc=-1;
     memset(&c,0,sizeof(c));memset(&cfg,0,sizeof(cfg));memset(credentials,0,sizeof(credentials));
 #ifdef AF_UNIX
+    memset(&peer,0,sizeof(peer));
     if(!guard||!timeout||timeout>120000||
-       getpeername(fd,(struct sockaddr *)&peer,&plen)||peer.ss_family!=AF_UNIX||
+       getpeername(fd,(struct sockaddr *)&peer,&plen)||plen<2||peer.ss_family!=AF_UNIX||
        aa_tcp_attach(&c.tcp,fd,250,&c.raw))goto done;
 #else
     (void)fd;(void)timeout;(void)guard;(void)u;(void)peer;(void)plen;goto done;

@@ -4,6 +4,7 @@
 #include <stdint.h>
 typedef int32_t pid_t;
 typedef int32_t ssize_t;
+typedef long off_t;
 #define STDIN_FILENO 0
 #define STDOUT_FILENO 1
 #define STDERR_FILENO 2
@@ -23,4 +24,10 @@ long sysconf(int);
 pid_t fork(void);
 int execv(const char *,char *const []);
 void _exit(int) __attribute__((noreturn));
+#define _POSIX_VERSION 200112L
+#define F_OK 0
+int getpid(void);
+long lseek(int,long,int);
+int ftruncate(int,long);
+unsigned sleep(unsigned);
 #endif

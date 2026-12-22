@@ -13,6 +13,10 @@
 #include <sys/wait.h>
 #include <time.h>
 
+#ifdef CIC_RADIO_SEEDED_ENTROPY
+#include "radio_seed.h"
+static char seed_path[512];
+#endif
 #define SEED_BYTES 4096u
 #define GRACE_MS 3000
 static volatile sig_atomic_t stopped;
@@ -68,14 +72,26 @@ static int wait_ready(int fd,short events,int64_t deadline)
     }
     return -1;
 }
-static int entropy_open(const char *arg)
+static int entropy_open(const char *arg,const char *lock_path)
 {
     unsigned n;int fd;struct stat s;
+    (void)lock_path;
     if(!strcmp(arg,"system")){
         /* Neutrino 6.3.2 documents /dev/random, while /dev/urandom
            is documented in later versions. No timer or jitter fallback. */
         fd=open("/dev/urandom",O_RDONLY|O_NONBLOCK);
         if(fd<0&&errno==ENOENT)fd=open("/dev/random",O_RDONLY|O_NONBLOCK);
+#ifdef CIC_RADIO_SEEDED_ENTROPY
+        if(fd<0&&errno==ENOENT){
+            const char *slash=strrchr(lock_path,'/');
+            size_t n;
+            if(!slash||slash==lock_path)return -1;
+            n=(size_t)(slash-lock_path);
+            if(n+sizeof("/entropy.bin")>sizeof seed_path)return -1;
+            memcpy(seed_path,lock_path,n);memcpy(seed_path+n,"/entropy.bin",sizeof("/entropy.bin"));
+            return -2; /* private persistent state; never an inherited descriptor */
+        }
+#endif
         if(fd<0)return -1;
         if(fstat(fd,&s)||!S_ISCHR(s.st_mode)){close(fd);return -1;}
     }else{
@@ -90,6 +106,9 @@ static int entropy_read(int fd,unsigned char *seed)
 {
     unsigned used=0;int64_t start=now_ms();
     if(start<0)return -1;
+#ifdef CIC_RADIO_SEEDED_ENTROPY
+    if(fd==-2)return stopped||hmi_gone()?-1:radio_seed_generate(seed_path,seed,SEED_BYTES);
+#endif
     while(used<SEED_BYTES&&!stopped){
         ssize_t n;
         if(wait_ready(fd,POLLIN,start+3000))return -1;
@@ -266,9 +285,9 @@ static int hmi_mode(int argc,char **argv,long maxfd)
         if(fstat(f[i],&st)||cloexec(f[i]))return 2;
         if((i==0&&S_ISSOCK(st.st_mode))||(i>=1&&i<=3)){
             struct sockaddr_storage peer;socklen_t n=sizeof(peer),tn;int type;
-            tn=sizeof(type);
-            if(getpeername(f[i],(struct sockaddr *)&peer,&n)||peer.ss_family!=AF_UNIX||
-               getsockopt(f[i],SOL_SOCKET,SO_TYPE,&type,&tn)||type!=SOCK_STREAM)return 2;
+            memset(&peer,0,sizeof(peer));tn=sizeof(type);
+            if(getpeername(f[i],(struct sockaddr *)&peer,&n)||n<2||peer.ss_family!=AF_UNIX||
+               getsockopt(f[i],SOL_SOCKET,SO_TYPE,&type,&tn)||tn!=sizeof(type)||type!=SOCK_STREAM)return 2;
         }
     }
     if(fstat(f[0],&st)||(!S_ISSOCK(st.st_mode)&&
@@ -280,7 +299,7 @@ static int hmi_mode(int argc,char **argv,long maxfd)
     lock=radio_lock_open(argv[3],0);
     if(lock<0||!provider_free(lock)||stopped||hmi_gone())goto done;
     if(system_entropy)close_fd(&f[0]);
-    seed=entropy_open(argv[4]);if(seed<0)goto done;
+    seed=entropy_open(argv[4],argv[3]);if(seed==-1)goto done;
     if(make_pair(p[0],0)||make_pair(p[1],1))goto done;
     /* Never expose the WPA2 bytes to HMI or TLS bytes to the provider.
      * Both pools must be complete before starting or enabling hardware. */
@@ -335,8 +354,8 @@ int main(int argc,char **argv)
     if(hmi)return hmi_mode(argc,argv,maxfd);
     lock=radio_lock_open(argv[3],0);
     if(lock<0){radio_diag(2,"radio supervisor: owner lock unavailable\n");goto done;}
-    entropy=entropy_open(argv[4]);
-    if(entropy<0){radio_diag(2,"radio supervisor: secure entropy unavailable\n");goto done;}
+    entropy=entropy_open(argv[4],argv[3]);
+    if(entropy==-1){radio_diag(2,"radio supervisor: secure entropy unavailable\n");goto done;}
     for(i=0;i<attempts&&!stopped;i++){
         int64_t start,now;
         last=attempt(argv,entropy,lock,maxfd);

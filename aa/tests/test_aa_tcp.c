@@ -3,6 +3,8 @@
 #include <assert.h>
 #include <errno.h>
 #include <pthread.h>
+#include <signal.h>
+#include <time.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -28,6 +30,11 @@ int main(void)
     aa_transport_t t;
     pthread_t thread;
     struct reader r;
+    /* The test runner may inherit SIG_IGN. Exercise fatal default explicitly. */
+    {struct sigaction a;sigset_t set;
+     memset(&a,0,sizeof a);a.sa_handler=SIG_DFL;assert(!sigemptyset(&a.sa_mask));
+     assert(!sigaction(SIGPIPE,&a,NULL));assert(!sigemptyset(&set));assert(!sigaddset(&set,SIGPIPE));
+     assert(!pthread_sigmask(SIG_UNBLOCK,&set,NULL));}
     assert(payload && out);
     assert(socketpair(AF_UNIX, SOCK_STREAM, 0, s) == 0);
     assert(aa_tcp_attach(&ctx, s[0], 2000, &t) == 0);
@@ -48,6 +55,23 @@ int main(void)
     close(s[1]);
     assert(t.recv(t.ctx, b, sizeof b, 100) < 0);
     assert(t.send(t.ctx, payload, 1) < 0); /* no process SIGPIPE */
+    /* Thread-local fallback must neither change the disposition nor
+     * consume a signal that was pending before the send. */
+    {
+        sigset_t one,old,cur,pending;
+        struct sigaction action;
+        struct timespec zero={0,0};
+        assert(!sigaction(SIGPIPE,NULL,&action)&&action.sa_handler==SIG_DFL);
+        assert(!pthread_sigmask(SIG_SETMASK,NULL,&cur)&&!sigismember(&cur,SIGPIPE));
+        assert(!sigemptyset(&one)&&!sigaddset(&one,SIGPIPE));
+        assert(!pthread_sigmask(SIG_BLOCK,&one,&old));
+        assert(!pthread_kill(pthread_self(),SIGPIPE));
+        assert(t.send(t.ctx,payload,1)<0);
+        assert(!sigpending(&pending)&&sigismember(&pending,SIGPIPE)==1);
+        assert(sigtimedwait(&one,NULL,&zero)==SIGPIPE);
+        assert(!pthread_sigmask(SIG_SETMASK,&old,NULL));
+        assert(!sigaction(SIGPIPE,NULL,&action)&&action.sa_handler==SIG_DFL);
+    }
     close(s[0]);
     assert(socketpair(AF_UNIX, SOCK_DGRAM, 0, s) == 0);
     assert(aa_tcp_attach(&ctx, s[0], 100, &t) < 0);

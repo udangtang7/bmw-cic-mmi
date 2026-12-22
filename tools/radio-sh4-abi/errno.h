@@ -44,4 +44,5 @@ int *__get_errno_ptr(void);
 #define ETIMEDOUT 260
 #define ECONNREFUSED 261
 #define EHOSTUNREACH 265
+#define ENOTSUP 103
 #endif

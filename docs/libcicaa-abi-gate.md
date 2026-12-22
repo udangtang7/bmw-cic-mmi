@@ -24,7 +24,7 @@ python3 tools/check_libcicaa_abi.py --reference /tmp/libcicaa-reference.so \
   --candidate /path/to/libcicaa.experimental.so --wireless
 ```
 
-The wired HMI interface must be preserved, and all four wireless entry points
+The wired HMI interface must be preserved, and all six wireless/automatic entry points
 must exist. A changed import/dependency, dynamic tag or relocation type blocks
 this strict reference gate until reviewed. ELF flag differences are reported,
 not silently relabeled. Supply actual CIC provider ELF files with repeated

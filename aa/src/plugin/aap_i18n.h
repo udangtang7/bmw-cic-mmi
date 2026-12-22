@@ -41,6 +41,12 @@ static int aap_lang_select(int cic, int force_hu) {
 
 struct AapText { const char* t[AAP_LANGS]; };
 static const AapText kAapTexts[] = {
+#ifdef AAP_EXPERIMENTAL_AUTO_TRANSPORT
+ {{"Connection: automatic", "Connection: automatic", "Verbindung: automatisch", "Connection: automatic", "Connection: automatic", "Connection: automatic", "Connection: automatic", "Kapcsolat: automatikus"}},
+ {{"USB only", "USB only", "Nur USB", "USB only", "USB only", "USB only", "USB only", "Csak USB"}},
+ {{"Wireless only", "Wireless only", "Nur WLAN", "Wireless only", "Wireless only", "Wireless only", "Wireless only", "Csak vezeték nélküli"}},
+ {{"USB only (radio unavailable)", "USB only", "Nur USB", "USB only", "USB only", "USB only", "USB only", "Csak USB (nincs Wi-Fi)"}},
+#endif
  {{"Connect the phone via USB...", "Conecta el móvil por USB...", "Telefon per USB verbinden...", "Branchez le téléphone en USB...", "Collega il telefono via USB...", "Sluit de telefoon aan via USB...", "Ligue o telemóvel por USB...", "Csatlakoztasd a telefont USB-n..."}},
  {{"Closing previous video, wait a few seconds", "Cerrando vídeo anterior, espera unos segundos", "Vorheriges Video wird beendet, bitte warten", "Fermeture de la vidéo précédente, patientez", "Chiusura video precedente, attendi qualche secondo", "Vorige video wordt gesloten, even geduld", "A fechar o vídeo anterior, aguarde", "Az előző videó bezárása folyamatban, várj"}},
  {{"libcicaa.so missing (install)", "Falta libcicaa.so (instalar)", "libcicaa.so fehlt (installieren)", "libcicaa.so manquant (installer)", "Manca libcicaa.so (installare)", "libcicaa.so ontbreekt (installeren)", "Falta libcicaa.so (instalar)", "Hiányzik a libcicaa.so (telepítsd újra)"}},

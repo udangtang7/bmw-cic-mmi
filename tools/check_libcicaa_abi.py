@@ -14,7 +14,7 @@ WIRED = {"cicaa_start", "cicaa_busy", "cicaa_status", "cicaa_result",
          "cicaa_input", "cicaa_projection", "cicaa_project",
          "cicaa_mic_hold", "cicaa_speech_want"}
 RADIO = {"cicaa_start_wireless_fds", "cicaa_start_wireless_provider",
-         "cicaa_cancel_wireless_pending", "cicaa_start_wireless_system"}
+         "cicaa_cancel_wireless_pending", "cicaa_start_wireless_system", "cicaa_start_auto", "cicaa_auto_handoff_pending"}
 
 def profile(path):
     p = info(path)

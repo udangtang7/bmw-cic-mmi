@@ -14,6 +14,7 @@
 #include "aa_core.h"
 #include "aa_usb.h"
 #include "aa_usb_rx.h"
+#include "aa_connection_policy.h"
 
 #define GOOGLE_VID 0x18d1
 #define AOA_PID_ACC 0x2d00
@@ -22,7 +23,7 @@
 
 #define MAXDEV 32
 static usbd_device_instance_t g_inst[MAXDEV];
-static int g_ninst;
+static int g_ninst, g_inventory_overflow;
 static int g_gen;  /* bumps on every insertion/removal */
 static pthread_mutex_t g_mx = PTHREAD_MUTEX_INITIALIZER;
 static aa_log_fn LG;
@@ -31,7 +32,16 @@ static void ins(struct usbd_connection *c, usbd_device_instance_t *in)
 {
     (void)c;
     pthread_mutex_lock(&g_mx);
-    if (g_ninst < MAXDEV) g_inst[g_ninst++] = *in;
+    /* Duplicate callbacks for one interface must not exhaust the table. */
+    { int i;
+      for(i=0;i<g_ninst;i++)
+          if(g_inst[i].path==in->path&&g_inst[i].devno==in->devno&&
+             g_inst[i].iface==in->iface&&g_inst[i].config==in->config&&
+             g_inst[i].alternate==in->alternate)break;
+      if(i<g_ninst)g_inst[i]=*in;
+      else if(g_ninst<MAXDEV)g_inst[g_ninst++]=*in;
+      else g_inventory_overflow=1;
+    }
     ++g_gen;
     pthread_mutex_unlock(&g_mx);
     if (LG) LG("USB INSERT path=%d devno=%d vid=%04x pid=%04x class=%02x/%02x/%02x cfg=%d if=%d",
@@ -109,7 +119,7 @@ static int find_inst(int vid_acc_only, usbd_device_instance_t *out)
             if (v == GOOGLE_VID && (p == AOA_PID_ACC || p == AOA_PID_ACC_ADB) && d->iface == 0) { *out = *d; found = 1; }
         } else {
             /* phone candidates: not Apple, not hub/mass storage/HID/audio; MTP/PTP(6), vendor(ff), misc(0) */
-            if (v != APPLE_VID && c != 0x09 && c != 0x08 && c != 0x03 && c != 0x01 &&
+            if (v != 0x0bda && v != 0x2357 && v != APPLE_VID && c != 0x09 && c != 0x08 && c != 0x03 && c != 0x01 &&
                 (c == 0x06 || c == 0xff || c == 0x00 || c == 0xef) && d->iface == 0) { *out = *d; found = 1; }
         }
     }
@@ -248,15 +258,16 @@ static int t_recv(void *ctx, unsigned char *b, int n, int timeout_ms)
     return aa_usb_rx_complete(&g_rx,g_bin,AA_USB_RX_CAP,(unsigned)got,b,n);
 }
 
-int aa_usb_open(aa_log_fn lg, aa_status_fn st, int wait_s, aa_transport_t *t)
+static int inventory_connect(aa_log_fn lg)
 {
-    usbd_funcs_t funcs = {_USBDI_NFUNCS, ins, rem, 0};
-    usbd_device_ident_t any = {USBD_CONNECT_WILDCARD, USBD_CONNECT_WILDCARD, USBD_CONNECT_WILDCARD,
+    static usbd_funcs_t funcs = {_USBDI_NFUNCS, ins, rem, 0};
+    static usbd_device_ident_t any = {USBD_CONNECT_WILDCARD, USBD_CONNECT_WILDCARD, USBD_CONNECT_WILDCARD,
                                USBD_CONNECT_WILDCARD, USBD_CONNECT_WILDCARD};
     usbd_connect_parm_t cp;
     usbd_hcd_info_t hi;
-    usbd_device_instance_t in;
-    int rc, s, switched = 0;
+    int rc;
+    if(g_conn)return -1;
+    pthread_mutex_lock(&g_mx);g_ninst=g_inventory_overflow=0;pthread_mutex_unlock(&g_mx);
     LG = lg;
     aa_usb_rx_reset(&g_rx);
     memset(&cp, 0, sizeof cp);
@@ -269,6 +280,29 @@ int aa_usb_open(aa_log_fn lg, aa_status_fn st, int wait_s, aa_transport_t *t)
     if (usbd_hcd_info(g_conn, &hi) == 0)
         lg("USB hcd ctrl=%.8s caps=0x%x ndev=%d", hi.controller, (unsigned)hi.capabilities, hi.ndev);
     sleep(1);   /* let existing devices be reported (1 s is enough; was 2) */
+    return 0;
+}
+#ifdef CICAA_EXPERIMENTAL_RADIO
+int aa_usb_inventory_begin(aa_log_fn lg){return inventory_connect(lg);}
+int aa_usb_inventory_snapshot(void)
+{
+    int i,devices=0;
+    pthread_mutex_lock(&g_mx);
+    if(!g_conn||g_inventory_overflow)devices=AA_DEVICE_UNKNOWN;
+    else for(i=0;i<g_ninst;i++){
+        usbd_device_instance_t *d=&g_inst[i];
+        if(aa_is_radio(d->ident.vendor,d->ident.device))devices|=AA_DEVICE_RADIO;
+        else if(aa_phone_hint(d->ident.vendor,d->ident.device,d->ident.dclass,d->iface))devices|=AA_DEVICE_PHONE;
+    }
+    pthread_mutex_unlock(&g_mx);
+    return devices;
+}
+#endif
+int aa_usb_open(aa_log_fn lg, aa_status_fn st, int wait_s, aa_transport_t *t)
+{
+    usbd_device_instance_t in;
+    int rc,s,switched=0;
+    if(inventory_connect(lg))return -1;
     for (s = 0; s < wait_s; ++s) {
         if (find_inst(1, &in)) {
             if (!switched) {

@@ -121,6 +121,7 @@ enum {
     ACTION_AUDIO = 189, ACTION_AUTO = 191,
     MODEL_STATUS = 182,            /* connection status text (kept, no label on the page) */
     MODEL_SCREEN = 186,
+    ACTION_TRANSPORT = 192, MODEL_TRANSPORT = 246,
     MODEL_BTN_FIRST = 240,         /* 240..245: button labels, same order as kBtnText */            /* "Screen: <mode>[ | Logs ON]" line */
     PAGE_MAIN = 10, PAGE_MAIN_FIRST = 11,
     AA_SCREEN = 210, AA_KEYS = 211,
@@ -252,6 +253,38 @@ typedef const char* (*fn_str)(void);
 typedef int (*fn_input)(int, int, int);
 typedef void (*fn_void)(void);
 static fn_int g_aa_start = 0, g_aa_busy = 0, g_aa_proj = 0;
+#ifdef AAP_EXPERIMENTAL_AUTO_TRANSPORT
+typedef int (*fn_auto_start)(const char*const*,int);
+static fn_auto_start g_aa_start_auto=0;
+static fn_int g_aa_handoff_pending=0;
+static int transport_mode() {
+    // Separate mode markers: contradictory settings fail back to wired.
+    int usb=file_exists(AAP_DIR "/radio/usb.only");
+    int radio=file_exists(AAP_DIR "/radio/wireless.only");
+    return usb?1:radio?2:0;
+}
+static bool transport_ready() {
+    // Explicit lab enable: never activate the unverified radio on a stock alpha.
+    return file_exists(AAP_DIR "/radio/ready.on");
+}
+static int start_selected() {
+    if(!transport_ready()||transport_mode()==1)return g_aa_start();
+    if(!g_aa_start_auto)return -1;
+    static const char* const args[11]={
+        AAP_DIR "/radio/cic_radio_supervisor", AAP_DIR "/radio/cic_radio_provider",
+        AAP_DIR "/radio/owner.lock", "paired", "auto",
+        "4de17a0052cb11e6bdf40800200c9a66", "5", "BMW-CIC-MMI",
+        AAP_DIR "/radio/firmware", AAP_DIR "/radio/bonds", "5288"};
+    return g_aa_start_auto(args,transport_mode());
+}
+#endif
+static int autoconnect_enabled() {
+#ifdef AAP_EXPERIMENTAL_AUTO_TRANSPORT
+    // Automatic connection is the default only in the explicitly enabled lab profile.
+    if(transport_ready())return !file_exists(AAP_DIR "/radio/autoconnect.off");
+#endif
+    return file_exists(AAP_AUTO_ON);
+}
 static fn_int g_aa_cancel_pending = 0; /* optional experimental wireless bootstrap */
 static fn_str g_aa_status = 0, g_aa_result = 0;
 static fn_input g_aa_input = 0;
@@ -1005,8 +1038,16 @@ static int aux_queue() {
  * previous video is still closing or libcicaa is missing (onConnect would only rewrite the
  * status line every 2 s), not after Disconnect, and only when enabled in the menu. */
 static int autoconnect_ready() {
-    return !g_aa_polling && !g_user_off && !g_live_disp && file_exists(AAP_AUTO_ON) && file_exists(AAP_LIB) &&
-           !auto_busy_control() && !g_iba.owns_resources() && !g_iba_layer && !g_iba_source_changed;
+    int retry=autoconnect_enabled();
+#ifdef AAP_EXPERIMENTAL_AUTO_TRANSPORT
+    if(transport_ready()&&g_aa_handoff_pending&&g_aa_handoff_pending())retry=1;
+#endif
+    return !g_aa_polling && !g_user_off && !g_live_disp && retry && file_exists(AAP_LIB) &&
+           !auto_busy_control() && !g_iba.owns_resources() && !g_iba_layer && !g_iba_source_changed
+#ifdef AAP_EXPERIMENTAL_AUTO_TRANSPORT
+           && !g_iba.pending() && !g_iba_restore_failed && !g_iba_suspended
+#endif
+           ;
 }
 static volatile int g_ptt_state = 0;
 static volatile int g_aux_stop = 0;
@@ -1280,7 +1321,11 @@ static bool onConnect(void* obj, const bmw::Parcel&) {
         /* Poll thread retries a rejected start until the old worker has closed. */
         return true;
     }
-    if (auto_busy_control() || g_iba.owns_resources() || g_iba_layer || g_iba_source_changed) {
+    if (auto_busy_control() || g_iba.owns_resources() || g_iba_layer || g_iba_source_changed
+#ifdef AAP_EXPERIMENTAL_AUTO_TRANSPORT
+        || g_iba.pending() || g_iba_restore_failed || g_iba_suspended
+#endif
+    ) {
         ui(app, MODEL_STATUS, "Closing previous video, wait a few seconds");
         return true;
     }
@@ -1291,6 +1336,10 @@ static bool onConnect(void* obj, const bmw::Parcel&) {
         g_aa_start = (fn_int)dlsym(h, "cicaa_start");
         g_aa_busy = (fn_int)dlsym(h, "cicaa_busy");
         g_aa_cancel_pending = (fn_int)dlsym(h, "cicaa_cancel_wireless_pending");
+#ifdef AAP_EXPERIMENTAL_AUTO_TRANSPORT
+        g_aa_start_auto=(fn_auto_start)dlsym(h,"cicaa_start_auto");
+        g_aa_handoff_pending=(fn_int)dlsym(h,"cicaa_auto_handoff_pending");
+#endif
         g_aa_status = (fn_str)dlsym(h, "cicaa_status");
         g_aa_result = (fn_str)dlsym(h, "cicaa_result");
         g_aa_input = (fn_input)dlsym(h, "cicaa_input");
@@ -1301,7 +1350,11 @@ static bool onConnect(void* obj, const bmw::Parcel&) {
         if (!(g_aa_start && g_aa_busy && g_aa_status && g_aa_result)) { g_aa_start = 0; ui(app, MODEL_STATUS, "libcicaa.so incompatible"); return true; }
     }
     if (g_logs) mkdir(AAP_LOGDIR, 0755);
+#ifdef AAP_EXPERIMENTAL_AUTO_TRANSPORT
+    int rc = start_selected();
+#else
     int rc = g_aa_start();
+#endif
     if (rc != 0) { ui(app, MODEL_STATUS, rc == 1 ? "Already running" : "Error starting AA"); return true; }
     g_resume.begin(); g_live_user = 1; g_aa_polling = 1;
     if (spawn(&aa_poll_thread) != 0) { if (g_aa_cancel_pending) g_aa_cancel_pending(); g_resume.cancel(); g_live_user = 0; g_aa_polling = 0; ui(app, MODEL_STATUS, "Error creating thread"); return true; }
@@ -1318,6 +1371,10 @@ static void status_line(bmw::PluginApp* app) {
     g_iba_keep_audio = file_exists(AAP_AAUDIO_ON);
     static const char* const kBtnText[] = {"Connect", "Disconnect", "Zoom Mode", "Switch Audio", "Logging", "Autoconnect"};
     for (unsigned i = 0; i < sizeof kBtnText / sizeof kBtnText[0]; ++i) ui(app, MODEL_BTN_FIRST + i, kBtnText[i]);
+#ifdef AAP_EXPERIMENTAL_AUTO_TRANSPORT
+    const char* mode=transport_mode()==1?"USB only":transport_mode()==2?"Wireless only":"Connection: automatic";
+    ui(app,MODEL_TRANSPORT,transport_ready()?mode:"USB only (radio unavailable)");
+#endif
     char b[128]; unsigned n = put_str(b, 0, tr("Screen: "));
     n = put_str(b, n, tr(kMode[screen_mode()]));
     n = put_str(b, n, tr(g_iba_keep_audio ? " | AA Audio" : " | BT Audio"));
@@ -1365,11 +1422,33 @@ static bool onZoom(void* obj, const bmw::Parcel&) {
 }
 /* Autoconnect on/off (autoconnect.on, default off). */
 static bool onAuto(void* obj, const bmw::Parcel&) {
+#ifdef AAP_EXPERIMENTAL_AUTO_TRANSPORT
+    if(transport_ready()){
+        const char* off=AAP_DIR "/radio/autoconnect.off";
+        if(autoconnect_enabled()){int fd=open(off,O_WRONLY|O_CREAT|O_TRUNC,0644);if(fd>=0)close(fd);}
+        else if(unlink(off)==0)g_user_off=0;
+        status_line(static_cast<bmw::PluginApp*>(obj));return true;
+    }
+#endif
     if (file_exists(AAP_AUTO_ON)) unlink(AAP_AUTO_ON);
     else { int f = open(AAP_AUTO_ON, O_WRONLY | O_CREAT | O_TRUNC, 0644); if (f >= 0) close(f); g_user_off = 0; }
     status_line(static_cast<bmw::PluginApp*>(obj));
     return true;
 }
+#ifdef AAP_EXPERIMENTAL_AUTO_TRANSPORT
+static bool onTransport(void* obj,const bmw::Parcel&) {
+    bmw::PluginApp* app=static_cast<bmw::PluginApp*>(obj);
+    if(!transport_ready()||g_aa_polling||auto_busy_control()||g_iba.owns_resources()||g_iba_layer||g_iba_source_changed)return true;
+    int next=(transport_mode()+1)%3;
+    const char* u=AAP_DIR "/radio/usb.only",*r=AAP_DIR "/radio/wireless.only";
+    // Create desired override first; USB marker wins if cleanup fails.
+    const char* target=next==1?u:next==2?r:0;
+    if(target){int fd=open(target,O_WRONLY|O_CREAT|O_TRUNC,0644);if(fd<0)return true;close(fd);}
+    if(next!=1&&file_exists(u))unlink(u);
+    if(next!=2&&file_exists(r))unlink(r);
+    status_line(app);return true;
+}
+#endif
 static bool onLogs(void* obj, const bmw::Parcel&) {
     bmw::PluginApp* app = static_cast<bmw::PluginApp*>(obj);
     if (g_logs) { unlink(AAP_LOGS_ON); g_logs = 0; }
@@ -1626,6 +1705,9 @@ extern "C" void* aap_create(bmw::IDispatcher& dispatcher, const char* name,
     add(app, ACTION_AUDIO, &onSwitchAudio);
     add(app, ACTION_LOGS, &onLogs);
     add(app, ACTION_AUTO, &onAuto);
+#ifdef AAP_EXPERIMENTAL_AUTO_TRANSPORT
+    add(app,ACTION_TRANSPORT,&onTransport);
+#endif
     KeyHandler keys = {app, &onKeys}, focus = {app, &onFocus}, vis = {app, &onVisible}, page = {app, &onPageFocus};
     app->addHandlerWithMap(AA_KEYS, keys);
     app->addHandlerWithMap(AA_SCREEN, 1, focus);

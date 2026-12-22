@@ -18,6 +18,11 @@ int cicaa_start_wireless_provider(const char *const args[11],int entropy_source)
 /* Trusted lab caller: same provider arguments, but helper opens only a
  * system random character device. No seed file or weak fallback. */
 int cicaa_start_wireless_system(const char *const args[11]);
+/* One automatically selected session. Mode 0 auto, 1 USB only, 2 radio
+ * only. Caller retries after worker AND native display resources are released.
+ * Auto handoffs are requested by cable events, not by an elapsed retry timer. */
+int cicaa_start_auto(const char *const args[11],int mode);
+int cicaa_auto_handoff_pending(void);
 /* Cancels only pending wireless bootstrap; returns 1 if requested.
  * Established sessions retain the existing cicaa_input(ByeBye) path. */
 int cicaa_cancel_wireless_pending(void);

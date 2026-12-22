@@ -189,6 +189,8 @@ extern const char *cicaa_result(void);
 int aa_usb_open(aa_log_fn lg,aa_status_fn st,int wait_s,aa_transport_t *t)
 {(void)lg;(void)st;(void)wait_s;(void)t;abort();return -1;}
 void aa_usb_close(void){abort();}
+int aa_usb_inventory_begin(aa_log_fn lg){(void)lg;abort();return -1;}
+int aa_usb_inventory_snapshot(void){abort();return -1;}
 static void exact_read(int fd,unsigned char *b,size_t n)
 {while(n){ssize_t r=read(fd,b,n);if(r<0&&errno==EINTR)continue;assert(r>0);b+=r;n-=(size_t)r;}}
 static void exact_write(int fd,const unsigned char *b,size_t n)

@@ -1,6 +1,7 @@
 #include "aa_core.h"
 #include "aa_usb.h"
 #include "cicaa_radio_api.h"
+#include "aa_connection_policy.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -14,9 +15,14 @@ int cicaa_busy(void);
 const char *cicaa_result(void);
 int cicaa_entropy(void *,unsigned char *,size_t,size_t *);
 static int wired,opens,closes,sessions,system_entropy;
+static int devices,inventory_opens,inventory_closes,usb_active,inventory_active,unplug,hotplug,byes;
+int aa_usb_inventory_begin(aa_log_fn lg)
+{(void)lg;assert(!usb_active&&!inventory_active);inventory_active=1;++inventory_opens;return 0;}
+int aa_usb_inventory_snapshot(void){assert(inventory_active);return devices;}
+int cicaa_input(int kind,int code,int val){assert(kind==7&&!code&&!val);++byes;return 0;}
 int aa_usb_open(aa_log_fn lg,aa_status_fn st,int wait,aa_transport_t *t)
-{(void)lg;(void)st;(void)wait;memset(t,0,sizeof(*t));++opens;return 0;}
-void aa_usb_close(void){++closes;}
+{(void)lg;(void)st;(void)wait;assert(!inventory_active&&!usb_active);usb_active=1;memset(t,0,sizeof(*t));++opens;return 0;}
+void aa_usb_close(void){if(inventory_active){inventory_active=0;++inventory_closes;}else if(usb_active){usb_active=0;++closes;}}
 int aa_session(aa_transport_t *t,const aa_pki_t *p,aa_log_fn lg,aa_status_fn st,char *s,size_t n)
 {
     unsigned char b[4096];size_t got;unsigned i;
@@ -31,7 +37,15 @@ int aa_session(aa_transport_t *t,const aa_pki_t *p,aa_log_fn lg,aa_status_fn st,
         assert(cicaa_entropy(0,b,1,&got)!=0&&got==0);
         assert(t->send(t->ctx,(unsigned char *)"\030",1)==1);
         assert(t->recv(t->ctx,b,1,1000)==1&&b[0]==23);
+        if(hotplug){
+            devices|=AA_DEVICE_PHONE;
+            /* Actual projection receive loop runs the real policy guard.
+             * Simulated phone does not ACK ByeBye: bounded revoke expected. */
+            for(i=0;i<80;i++)if(t->recv(t->ctx,b,1,100)<0)break;
+            assert(i<80&&byes==1);
+        }
     }
+    if(wired&&unplug)devices=AA_DEVICE_RADIO;
     snprintf(s,n,"worker test");return 7;
 }
 static void wait_done(void)
@@ -48,6 +62,45 @@ static int launch_test(char **argv)
         "CIC","/test/fw","/test/bonds","5288"};
     unsigned char pool[8192];int fd[2],other[2],i,j,mode=atoi(argv[4]);
     struct timespec nap={0,10000000};
+    if(mode>=6){
+        system_entropy=1;
+        if(mode==6){
+            wired=1;unplug=1;devices=AA_DEVICE_PHONE|AA_DEVICE_RADIO;
+            assert(cicaa_start_auto(args,AA_MODE_AUTO)==0);
+            wait_done();
+            assert(sessions==1&&opens==1&&closes==1&&cicaa_auto_handoff_pending());
+            wired=0;unplug=0;
+            assert(cicaa_start_auto(args,AA_MODE_AUTO)==0);
+            wait_done();
+            assert(sessions==2&&opens==1&&closes==1&&!cicaa_auto_handoff_pending());
+        }else if(mode==7){
+            hotplug=1;devices=AA_DEVICE_RADIO;
+            assert(cicaa_start_auto(args,AA_MODE_AUTO)==0);
+            wait_done();
+            assert(sessions==1&&opens==0&&byes==1&&cicaa_auto_handoff_pending());
+            hotplug=0;wired=1;
+            assert(cicaa_start_auto(args,AA_MODE_AUTO)==0);
+            wait_done();
+            assert(sessions==2&&opens==1&&closes==1&&!cicaa_auto_handoff_pending());
+        }else if(mode==8){
+            devices=AA_DEVICE_PHONE|AA_DEVICE_RADIO;
+            assert(cicaa_start_auto(args,AA_MODE_WIRELESS)==0);
+            wait_done();
+            assert(sessions==1&&opens==0&&!cicaa_auto_handoff_pending());
+        }else if(mode==9){
+            devices=0;wired=1;assert(cicaa_start_auto(args,AA_MODE_AUTO)==0);
+            wait_done();assert(sessions==1&&opens==1&&!cicaa_auto_handoff_pending());
+        }else if(mode==10){
+            devices=AA_DEVICE_RADIO;wired=1;
+            assert(cicaa_start_auto(args,AA_MODE_USB)==0);
+            wait_done();assert(sessions==1&&opens==1&&!inventory_opens);
+        }else if(mode==11){
+            devices=AA_DEVICE_PHONE;assert(cicaa_start_auto(args,AA_MODE_WIRELESS)==0);
+            wait_done();assert(!sessions&&!opens&&!cicaa_auto_handoff_pending());
+        }else assert(0);
+        assert(!usb_active&&!inventory_active&&inventory_opens==inventory_closes);
+        puts("automatic transport scenario passed");return 0;
+    }
     if(mode==5){
         system_entropy=1;
         assert(cicaa_start_wireless_system(args)==0);

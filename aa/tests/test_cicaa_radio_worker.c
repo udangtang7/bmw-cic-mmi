@@ -40,9 +40,54 @@ static void wait_done(void)
     for(i=0;i<500&&cicaa_busy();i++)nanosleep(&t,0);
     assert(!cicaa_busy());
 }
+/* Real supervisor and radio service, fake USB/GAL and radio hardware. */
+static int launch_test(char **argv)
+{
+    const char *args[11]={argv[1],argv[2],argv[3],"01:00:00:00:00:00",
+        "02:03:04:05:06:07","4de17a0052cb11e6bdf40800200c9a66","5",
+        "CIC","/test/fw","/test/bonds","5288"};
+    unsigned char pool[8192];int fd[2],other[2],i,j,mode=atoi(argv[4]);
+    struct timespec nap={0,10000000};
+    for(j=0;j<(mode==0?2:1);j++){
+        assert(socketpair(AF_UNIX,SOCK_STREAM,0,fd)==0);
+        memset(pool,0,4096);pool[0]=42;pool[1]=(unsigned char)(77+j);
+        for(i=0;i<4096;i++)pool[4096+i]=(unsigned char)i;
+        assert(write(fd[1],pool,mode==1?4100:8192)==(mode==1?4100:8192));close(fd[1]);
+        assert(cicaa_start_wireless_provider(args,fd[0])==-1);
+        assert(fcntl(fd[0],F_SETFD,FD_CLOEXEC)==0);
+        assert(cicaa_start_wireless_provider(args,fd[0])==0);
+        assert(cicaa_start()==1);
+        assert(socketpair(AF_UNIX,SOCK_STREAM,0,other)==0);
+        assert(fcntl(other[0],F_SETFD,FD_CLOEXEC)==0);
+        assert(cicaa_start_wireless_provider(args,other[0])==1);
+        assert(fcntl(other[0],F_GETFD)>=0);
+        close(other[0]);close(other[1]);
+        if(mode==2){for(i=0;i<20;i++)nanosleep(&nap,0);assert(cicaa_cancel_wireless_pending()==1);}
+        if(mode==4){
+            for(i=0;i<200&&access("hung.ready",F_OK);i++)nanosleep(&nap,0);
+            assert(access("hung.ready",F_OK)==0);assert(cicaa_cancel_wireless_pending()==1);
+        }
+        if(mode==3){for(;;)nanosleep(&nap,0);}
+        wait_done();
+        assert(fcntl(fd[0],F_GETFD)==-1);
+        assert(sessions==(mode?0:j+1));
+        assert(strstr(cicaa_result(),mode==4?"cleanup uncertain":mode?"failed":"stage 7/7"));
+        if(mode==4){
+            assert(socketpair(AF_UNIX,SOCK_STREAM,0,other)==0);
+            assert(fcntl(other[0],F_SETFD,FD_CLOEXEC)==0);
+            assert(cicaa_start_wireless_provider(args,other[0])==-1);
+            assert(fcntl(other[0],F_GETFD)>=0);
+            close(other[0]);close(other[1]);
+        }
+    }
+    assert(opens==0&&closes==0);
+    puts("HMI worker: supervised provider, independent entropy and cleanup verified");
+    return 0;
+}
 int main(int argc,char **argv)
 {
     int seed[2],ctl,projection,i,short_seed;unsigned char b[4096];
+    if(argc==5)return launch_test(argv);
     assert(argc==4);
     ctl=atoi(argv[1]);projection=atoi(argv[2]);short_seed=atoi(argv[3]);
     wired=1;assert(cicaa_start()==0);wait_done();

@@ -247,6 +247,7 @@ typedef const char* (*fn_str)(void);
 typedef int (*fn_input)(int, int, int);
 typedef void (*fn_void)(void);
 static fn_int g_aa_start = 0, g_aa_busy = 0, g_aa_proj = 0;
+static fn_int g_aa_cancel_pending = 0; /* optional experimental wireless bootstrap */
 static fn_str g_aa_status = 0, g_aa_result = 0;
 static fn_input g_aa_input = 0;
 typedef void (*fn_vint)(int);
@@ -1272,6 +1273,7 @@ static bool onConnect(void* obj, const bmw::Parcel&) {
         if (!h) { ui(app, MODEL_STATUS, "Could not load libcicaa.so"); return true; }
         g_aa_start = (fn_int)dlsym(h, "cicaa_start");
         g_aa_busy = (fn_int)dlsym(h, "cicaa_busy");
+        g_aa_cancel_pending = (fn_int)dlsym(h, "cicaa_cancel_wireless_pending");
         g_aa_status = (fn_str)dlsym(h, "cicaa_status");
         g_aa_result = (fn_str)dlsym(h, "cicaa_result");
         g_aa_input = (fn_input)dlsym(h, "cicaa_input");
@@ -1285,7 +1287,7 @@ static bool onConnect(void* obj, const bmw::Parcel&) {
     int rc = g_aa_start();
     if (rc != 0) { ui(app, MODEL_STATUS, rc == 1 ? "Already running" : "Error starting AA"); return true; }
     g_resume.begin(); g_live_user = 1; g_aa_polling = 1;
-    if (spawn(&aa_poll_thread) != 0) { g_resume.cancel(); g_live_user = 0; g_aa_polling = 0; ui(app, MODEL_STATUS, "Error creating thread"); return true; }
+    if (spawn(&aa_poll_thread) != 0) { if (g_aa_cancel_pending) g_aa_cancel_pending(); g_resume.cancel(); g_live_user = 0; g_aa_polling = 0; ui(app, MODEL_STATUS, "Error creating thread"); return true; }
     ui(app, MODEL_STATUS, "Connect the phone via USB...");
     return true;
 }
@@ -1319,7 +1321,11 @@ static bool onPageFocus(void* obj, const KeyMap&) {
  * Connect works without re-plugging the cable (libcicaa V59/V60). */
 static bool onDisconnect(void*, const bmw::Parcel&) {
     g_resume.cancel(); g_live_user = 0;
-    if (g_aa_busy && g_aa_busy() && g_aa_input) { g_aa_input(CICAA_IN_BYEBYE, 0, 0); alog("Disconnect pressed"); }
+    if (g_aa_busy && g_aa_busy()) {
+        /* Bootstrap has no GAL channel yet: never queue a ByeBye for a later session. */
+        if (g_aa_cancel_pending && g_aa_cancel_pending()) alog("Wireless bootstrap cancelled");
+        else if (g_aa_input) { g_aa_input(CICAA_IN_BYEBYE, 0, 0); alog("Disconnect pressed"); }
+    }
     return true;
 }
 /* The Disconnect button (not Switch Audio, which also ends the session): no autoconnect

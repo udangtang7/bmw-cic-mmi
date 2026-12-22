@@ -132,7 +132,7 @@ def build_libcicaa(t, b, mbedtls, wireless_experimental=False):
         flags += ['-DCICAA_EXPERIMENTAL_RADIO', '-I' + str(ROOT.parent / 'shared')]
         srcs += [SRC / 'libcicaa' / (n + '.c') for n in
                  ('aa_tcp', 'aa_wl_bootstrap', 'aa_wl_worker', 'aa_radio_ipc',
-                  'aa_radio_projection', 'aa_radio_runtime')]
+                  'aa_radio_projection', 'aa_radio_runtime', 'aa_radio_launcher')]
     objs = []
     cfg = (SRC / 'libcicaa/cicaa_config.h').stat().st_mtime   # mbed TLS objects depend on it
     for f in srcs:

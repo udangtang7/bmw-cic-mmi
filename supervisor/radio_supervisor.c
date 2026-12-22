@@ -15,6 +15,16 @@
 #define SEED_BYTES 4096u
 #define GRACE_MS 3000
 static volatile sig_atomic_t stopped;
+static int hmi_watchdog=-1;
+/* A silent pipe: EOF, unexpected data or an error revokes the attempt. */
+static int hmi_gone(void)
+{
+    struct pollfd p;int rc;
+    if(hmi_watchdog<0)return 0;
+    p.fd=hmi_watchdog;p.events=POLLIN;p.revents=0;
+    rc=poll(&p,1,0);
+    return rc>0||(rc<0&&errno!=EINTR);
+}
 static void on_signal(int s){(void)s;stopped=1;}
 static int64_t now_ms(void)
 {
@@ -46,7 +56,7 @@ static int secure_executable(const char *path)
 static int wait_ready(int fd,short events,int64_t deadline)
 {
     struct pollfd p;
-    while(!stopped){
+    while(!stopped&&!hmi_gone()){
         int64_t now=now_ms();int rc;
         if(now<0||now>=deadline)return -1;
         p.fd=fd;p.events=events;p.revents=0;
@@ -226,11 +236,77 @@ done:
     if(result==1&&c.done[1]&&c.status[1]>=0&&WIFEXITED(c.status[1])&&WEXITSTATUS(c.status[1])==0)return 0;
     return result;
 }
+/* One HMI-owned session. The AA protocol stays inside HmiMain; this
+ * helper is the sole parent of the provider and owns its watchdog/lock.
+ * HMI receives only a private control, projection and TLS seed stream. */
+static int hmi_mode(int argc,char **argv,long maxfd)
+{
+    unsigned v;int f[5],i,j,lock=-1,seed=-1,rc=1,pk[4];
+    int p[2][2]={{-1,-1},{-1,-1}};
+    unsigned char pool[SEED_BYTES];
+    char texts[4][16],*provider[15];
+    struct stat st;struct children c;memset(&c,0,sizeof(c));
+    memset(pool,0,sizeof(pool));
+    if(argc!=17||!secure_executable(argv[2])||argv[3][0]!='/')return 2;
+    /* f = source, control, projection, TLS output, HMI watchdog. */
+    for(i=0;i<5;i++){
+        if(uint_arg(argv[4+i],65535,&v)||v<3||v>=(unsigned long)maxfd)return 2;
+        f[i]=(int)v;
+        for(j=0;j<i;j++)if(f[j]==f[i])return 2;
+        if(fstat(f[i],&st)||cloexec(f[i]))return 2;
+        if((i==0&&S_ISSOCK(st.st_mode))||(i>=1&&i<=3)){
+            struct sockaddr_storage peer;socklen_t n=sizeof(peer),tn;int type;
+            tn=sizeof(type);
+            if(getpeername(f[i],(struct sockaddr *)&peer,&n)||peer.ss_family!=AF_UNIX||
+               getsockopt(f[i],SOL_SOCKET,SO_TYPE,&type,&tn)||type!=SOCK_STREAM)return 2;
+        }
+    }
+    if(fstat(f[0],&st)||(!S_ISSOCK(st.st_mode)&&
+       (!S_ISFIFO(st.st_mode)||(fcntl(f[0],F_GETFL,0)&O_ACCMODE)!=O_RDONLY)))return 2;
+    if(fstat(f[4],&st)||!S_ISFIFO(st.st_mode)||
+       (fcntl(f[4],F_GETFL,0)&O_ACCMODE)!=O_RDONLY)return 2;
+    hmi_watchdog=f[4];
+    lock=radio_lock_open(argv[3],0);
+    if(lock<0||!provider_free(lock)||stopped||hmi_gone())goto done;
+    seed=entropy_open(argv[4]);if(seed<0)goto done;
+    if(make_pair(p[0],0)||make_pair(p[1],1))goto done;
+    /* Never expose the WPA2 bytes to HMI or TLS bytes to the provider.
+     * Both pools must be complete before starting or enabling hardware. */
+    if(entropy_read(seed,pool)||send_seed(p[0][1],pool))goto done;
+    wipe(pool,sizeof(pool));close_fd(&p[0][1]);
+    if(entropy_read(seed,pool)||stopped||hmi_gone()||send_seed(f[3],pool))goto done;
+    wipe(pool,sizeof(pool));close_fd(&f[3]);close_fd(&seed);f[0]=-1;
+    pk[0]=f[1];pk[1]=f[2];pk[2]=p[0][0];pk[3]=p[1][0];
+    for(i=0;i<4;i++)snprintf(texts[i],sizeof(texts[i]),"%d",pk[i]);
+    provider[0]=argv[2];provider[1]=texts[0];provider[2]=texts[1];provider[3]=texts[2];
+    for(i=0;i<8;i++)provider[i+4]=argv[i+9];
+    provider[12]=texts[3];provider[13]=argv[3];provider[14]=NULL;
+    if(stopped||hmi_gone())goto done;
+    c.pid[0]=spawn(provider,pk,4,maxfd);if(c.pid[0]<0)goto done;
+    close_fd(&f[1]);close_fd(&f[2]);close_fd(&p[0][0]);close_fd(&p[1][0]);
+    while(!stopped&&!hmi_gone()){
+        if(reap(&c,0)<0||c.done[0])break;
+        nap();
+    }
+    if(stopped||hmi_gone())rc=0;
+    else if(c.done[0]&&WIFEXITED(c.status[0])&&WEXITSTATUS(c.status[0])==0)rc=0;
+done:
+    wipe(pool,sizeof(pool));
+    /* Revoke hardware before releasing the ownership lock. */
+    for(i=0;i<2;i++)for(j=0;j<2;j++)close_fd(&p[i][j]);
+    if(seed>=0){close_fd(&seed);f[0]=-1;}
+    for(i=0;i<5;i++)close_fd(&f[i]);
+    hmi_watchdog=-1;
+    if(stop_children(&c)||(lock>=0&&!provider_free(lock)))rc=3;
+    if(lock>=0)close(lock);
+    return rc;
+}
 int main(int argc,char **argv)
 {
     struct sigaction action;sigset_t mask;unsigned attempts,i;int lock=-1,entropy=-1,result=1,last=-1;long maxfd;
-    if(argc!=14||!secure_executable(argv[1])||!secure_executable(argv[2])||argv[3][0]!='/'||
-       uint_arg(argv[5],10,&attempts)||!attempts){
+    int hmi=argc>1&&!strcmp(argv[1],"--hmi");
+    if(!hmi&&(argc!=14||!secure_executable(argv[1])||!secure_executable(argv[2])||argv[3][0]!='/'||
+       uint_arg(argv[5],10,&attempts)||!attempts)){
         fprintf(stderr,"usage: cic-radio-supervisor PROVIDER_PATH AA_CLIENT_PATH LOCK_FILE ENTROPY_FD_OR_system ATTEMPTS BT_MAC WIFI_MAC SDP_UUID_HEX RFCOMM_CHANNEL SSID FW_DIR BOND_DIR TCP_PORT\n");
         return 2;
     }
@@ -241,6 +317,7 @@ int main(int argc,char **argv)
     action.sa_handler=SIG_DFL;if(sigaction(SIGCHLD,&action,NULL))return 1;
     sigemptyset(&mask);sigaddset(&mask,SIGTERM);sigaddset(&mask,SIGINT);sigaddset(&mask,SIGCHLD);
     if(sigprocmask(SIG_UNBLOCK,&mask,NULL))return 1;
+    if(hmi)return hmi_mode(argc,argv,maxfd);
     lock=radio_lock_open(argv[3],0);
     if(lock<0){fprintf(stderr,"radio supervisor: owner lock unavailable\n");goto done;}
     entropy=entropy_open(argv[4]);

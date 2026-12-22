@@ -29,6 +29,7 @@
 #ifdef CICAA_EXPERIMENTAL_RADIO
 #include "aa_radio_runtime.h"
 #include "cicaa_radio_api.h"
+#include "aa_radio_launcher.h"
 #endif
 
 static char g_status[128] = "not started";
@@ -37,7 +38,11 @@ static volatile int g_busy = 0;
 static int g_logon = 0;
 #ifdef CICAA_EXPERIMENTAL_RADIO
 /* Same in-process AA state/APIs for USB and wireless; never run both. */
-struct radio_request { int control,projection,entropy; };
+struct radio_request {
+    int control,projection,entropy,source;
+    struct aa_radio_launch_config config;
+};
+static int g_launch_uncertain; /* refuse future radio starts after uncertain cleanup */
 static pthread_mutex_t g_start_lock=PTHREAD_MUTEX_INITIALIZER;
 static int g_radio_selected,g_radio_cancel,g_radio_pending;
 static struct aa_radio_runtime g_radio;
@@ -155,7 +160,11 @@ static void *worker(void *arg)
         snprintf(g_result, sizeof g_result, "hu.crt/hu.key missing (put AAHU.CRT/AAHU.KEY on the USB stick and reinstall)");
         st("AA certificate missing");
 #ifdef CICAA_EXPERIMENTAL_RADIO
-        if(radio){close(radio->control);close(radio->projection);close(radio->entropy);free(radio);}
+        if(radio){
+            if(radio->source>=0)close(radio->source);
+            else {close(radio->control);close(radio->projection);close(radio->entropy);}
+            free(radio);
+        }
 #endif
         worker_done();
         return 0;
@@ -164,6 +173,18 @@ static void *worker(void *arg)
 #ifdef CICAA_EXPERIMENTAL_RADIO
     if(radio){
         enum aa_wl_error err=AA_WL_CONFIG;
+        struct aa_radio_launch child;
+        int endpoints[3],started=0;
+        child.pid=-1;child.watchdog=-1;
+        if(radio->source>=0){
+            st("Starting wireless radio...");
+            if(!radio_guard(NULL)){
+                close(radio->source);goto launch_failed;
+            }
+            if(aa_radio_launch_open(&child,&radio->config,radio->source,endpoints))goto launch_failed;
+            radio->control=endpoints[0];radio->projection=endpoints[1];radio->entropy=endpoints[2];
+            started=1;
+        }
         st("Waiting for wireless Android Auto...");
         if(aa_radio_runtime_open(&g_radio,radio->control,radio->projection,radio->entropy,
                                  120000,radio_guard,0,&t,&err)){
@@ -176,6 +197,16 @@ static void *worker(void *arg)
             st(stage>=7?"Session ended":"Session ended with error");
         }
         aa_radio_runtime_close(&g_radio);
+        if(started&&aa_radio_launch_close(&child)){
+            pthread_mutex_lock(&g_start_lock);g_launch_uncertain=1;pthread_mutex_unlock(&g_start_lock);
+            snprintf(g_result,sizeof g_result,"Radio cleanup uncertain; restart required");
+            st("Wireless cleanup failed");
+        }
+        goto launch_done;
+launch_failed:
+        snprintf(g_result,sizeof g_result,"Wireless radio launcher failed");
+        st("Wireless connection failed");
+launch_done:
         free(radio);
     }else
 #endif
@@ -206,6 +237,9 @@ static int start_worker(void *arg)
     int attr_ok,rc;
 #ifdef CICAA_EXPERIMENTAL_RADIO
     pthread_mutex_lock(&g_start_lock);
+#endif
+#ifdef CICAA_EXPERIMENTAL_RADIO
+    if(arg&&g_launch_uncertain){pthread_mutex_unlock(&g_start_lock);return -1;}
 #endif
     if (g_busy) {
 #ifdef CICAA_EXPERIMENTAL_RADIO
@@ -248,10 +282,20 @@ int cicaa_start_wireless_fds(int control,int projection,int entropy)
     struct radio_request *r;
     int rc;
     if(control<3||projection<3||entropy<3||control==projection||control==entropy||projection==entropy)return -1;
-    r=malloc(sizeof(*r));if(!r)return -1;
-    r->control=control;r->projection=projection;r->entropy=entropy;
+    r=calloc(1,sizeof(*r));if(!r)return -1;
+    r->source=-1;r->control=control;r->projection=projection;r->entropy=entropy;
     rc=start_worker(r);
     if(rc)free(r);
+    return rc;
+}
+int cicaa_start_wireless_provider(const char *const args[11],int entropy_source)
+{
+    struct radio_request *r;int rc,flags;
+    if(entropy_source<3||(flags=fcntl(entropy_source,F_GETFD))<0||!(flags&FD_CLOEXEC))return -1;
+    r=calloc(1,sizeof(*r));if(!r)return -1;
+    if(aa_radio_launch_config_init(&r->config,args)){free(r);return -1;}
+    r->source=entropy_source;r->control=r->projection=r->entropy=-1;
+    rc=start_worker(r);if(rc)free(r);
     return rc;
 }
 int cicaa_cancel_wireless_pending(void)

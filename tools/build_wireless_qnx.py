@@ -41,8 +41,8 @@ def main():
         print("libcicplay.so: existing target radio/lwIP implementation")
         for name, sources in PROGRAMS.items():
             print(name + ": " + ", ".join(sources))
-        print("cic_radio_supervisor: isolated provider/client test launcher")
-        print("No USB installer; HMI descriptor launcher and real hardware validation pending.")
+        print("cic_radio_supervisor: isolated HMI/provider supervisor and standalone client test launcher")
+        print("No USB installer; HMI menu activation, target entropy and real hardware validation pending.")
         return
     for var in ("QNX_HOST", "QNX_TARGET"):
         if not os.environ.get(var):
@@ -63,7 +63,7 @@ def main():
     at, ct = aa.Tool(), cpl.Tool()
     out.mkdir(parents=True)
     (out / "NOT_FOR_DEPLOYMENT.txt").write_text(
-        "Experimental build. No HMI launcher or on-car validation.\n"
+        "Experimental build. No HMI menu activation or on-car validation.\n"
         "Do not replace installed AAPlugin, libcicaa or other CIC files.\n")
     aa_dir, cp_dir = out / "aa", out / "radio"
     aa_dir.mkdir()

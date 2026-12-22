@@ -32,17 +32,37 @@ MBEDTLS_DIR can point to the existing compatible mbed TLS source tree.
 Output is deliberately separate from both stock USB installers. The build
 requires real target link libraries, rejects unresolved references, checks
 SH4 ELF class/endianness/machine/type, and marks output not for deployment.
-The standalone supervisor still launches only a test client; a trusted HMI
-launcher must deliver the control, projection and TLS entropy descriptors to
-HmiMain before the experimental API can be activated. The TLS descriptor
-must supply a separate fresh 4096-byte CSPRNG pool, never the WPA2 pool.
-No random fallback is enabled for wireless TLS.
+The experimental `cicaa_start_wireless_provider(args, source_fd)` entrypoint
+now launches the supervisor from the existing libcicaa worker. QNX uses the
+documented spawn() descriptor map (no fork of the multithreaded HMI); Linux
+host regression uses a test-only fork/exec implementation. The helper owns
+the provider and both cooperative locks, not the HMI. A private watchdog
+pipe revokes the radio if HmiMain ends or cancels; no retry is automatic.
+The supervisor splits 8192 fresh bytes into separate 4096-byte WPA2 and TLS
+pools. Neither incomplete seed nor an absent watchdog permits radio startup.
+The source must be a trusted private non-network pipe or AF_UNIX stream,
+already marked close-on-exec. No random fallback is enabled for wireless TLS.
+AAPlugin optionally resolves the pending cancellation API, but Connect
+continues to use the USB entrypoint by default; there is no menu activation
+until a trusted source and actual provider configuration are available.
+
+QNX 6.3.2 spawn reference:
+https://betas.qnx.com/developers/docs/6.3.2/neutrino/lib_ref/s/spawn.html
+
+The same host regression now exercises the real worker, supervisor and service
+with fake USB/GAL/radio. Tests cover two sequential sessions, separate entropy
+markers, incomplete second pool (no hardware startup), pending cancellation
+and abrupt simulated HMI death with lock release. A non-cooperative provider
+is killed/reaped by the helper, and a forced cleanup latches wireless restart
+refusal in libcicaa. Target descriptor mapping,
+other HMI process-spawn interactions and ownership versus legacy CarPlay
+remain unverified. Only a trusted lab caller may use the experimental API.
 
 ## Remaining target gates
 
 - Actual QNX compilation/linking and imported ABI validation (including
   clock, AF_UNIX and SIGPIPE-safe socket operations on the CIC image).
-- HMI launcher and entropy provisioning; no automatic reconnect/menu wiring.
+- Trusted HMI menu caller, target entropy provisioning and exclusive radio ownership; no automatic reconnect/menu wiring.
 - Bench validation of radio hardware, protocol/TLS, audio/video, iDrive,
   reverse overlays, cancellation and rollback before any in-car update.
 

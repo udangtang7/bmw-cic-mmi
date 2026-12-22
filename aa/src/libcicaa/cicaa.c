@@ -39,7 +39,7 @@ static int g_logon = 0;
 #ifdef CICAA_EXPERIMENTAL_RADIO
 /* Same in-process AA state/APIs for USB and wireless; never run both. */
 struct radio_request {
-    int control,projection,entropy,source;
+    int control,projection,entropy,source,provider;
     struct aa_radio_launch_config config;
 };
 static int g_launch_uncertain; /* refuse future radio starts after uncertain cleanup */
@@ -161,7 +161,7 @@ static void *worker(void *arg)
         st("AA certificate missing");
 #ifdef CICAA_EXPERIMENTAL_RADIO
         if(radio){
-            if(radio->source>=0)close(radio->source);
+            if(radio->provider){if(radio->source>=0)close(radio->source);}
             else {close(radio->control);close(radio->projection);close(radio->entropy);}
             free(radio);
         }
@@ -176,10 +176,11 @@ static void *worker(void *arg)
         struct aa_radio_launch child;
         int endpoints[3],started=0;
         child.pid=-1;child.watchdog=-1;
-        if(radio->source>=0){
+        if(radio->provider){
             st("Starting wireless radio...");
             if(!radio_guard(NULL)){
-                close(radio->source);goto launch_failed;
+                if(radio->source>=0)close(radio->source);
+                goto launch_failed;
             }
             if(aa_radio_launch_open(&child,&radio->config,radio->source,endpoints))goto launch_failed;
             radio->control=endpoints[0];radio->projection=endpoints[1];radio->entropy=endpoints[2];
@@ -294,7 +295,16 @@ int cicaa_start_wireless_provider(const char *const args[11],int entropy_source)
     if(entropy_source<3||(flags=fcntl(entropy_source,F_GETFD))<0||!(flags&FD_CLOEXEC))return -1;
     r=calloc(1,sizeof(*r));if(!r)return -1;
     if(aa_radio_launch_config_init(&r->config,args)){free(r);return -1;}
-    r->source=entropy_source;r->control=r->projection=r->entropy=-1;
+    r->provider=1;r->source=entropy_source;r->control=r->projection=r->entropy=-1;
+    rc=start_worker(r);if(rc)free(r);
+    return rc;
+}
+int cicaa_start_wireless_system(const char *const args[11])
+{
+    struct radio_request *r;int rc;
+    r=calloc(1,sizeof(*r));if(!r)return -1;
+    if(aa_radio_launch_config_init(&r->config,args)){free(r);return -1;}
+    r->provider=1;r->source=r->control=r->projection=r->entropy=-1;
     rc=start_worker(r);if(rc)free(r);
     return rc;
 }

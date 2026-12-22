@@ -79,10 +79,18 @@ int aa_radio_launch_open(struct aa_radio_launch *l,const struct aa_radio_launch_
                          int source,int out[3])
 {
     int p[4][2]={{-1,-1},{-1,-1},{-1,-1},{-1,-1}},map[8],i,j,rc=-1;
+    int system_entropy=source==-1;
     char *a[18],*const fixed[]={"--hmi","3","4","5","6","7"};
     struct stat st;
     l->pid=-1;l->watchdog=-1;
     for(i=0;i<3;i++)out[i]=-1;
+    /* Keep the same eight-fd target mapping even in system mode.
+     * A private empty pipe is a placeholder, never an entropy source. */
+    if(system_entropy){
+        int placeholder[2];
+        if(make_pair(placeholder,1))goto done;
+        source=placeholder[0];close(placeholder[1]);
+    }
     if(source<3||fstat(source,&st)||(!S_ISFIFO(st.st_mode)&&!S_ISSOCK(st.st_mode))||
        !secure_executable(c->args[0])||!secure_executable(c->args[1])||cloexec(source))goto done;
     if(S_ISSOCK(st.st_mode)){
@@ -99,6 +107,7 @@ int aa_radio_launch_open(struct aa_radio_launch *l,const struct aa_radio_launch_
     a[0]=(char *)c->args[0];a[1]=fixed[0];a[2]=(char *)c->args[1];a[3]=(char *)c->args[2];
     for(i=0;i<5;i++)a[4+i]=fixed[1+i];
     for(i=0;i<8;i++)a[9+i]=(char *)c->args[3+i];
+    if(system_entropy)a[4]="system";
     a[17]=NULL;
     map[0]=0;map[1]=1;map[2]=2;map[3]=source;
     for(i=0;i<3;i++)map[4+i]=p[i][1];

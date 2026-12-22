@@ -73,3 +73,42 @@ over a presently working AAPlugin installation.
 
 See [SDK-free portable SH4 core](sdk-free-portable-core.md) for the actual
 portable DSO build and Linux SH4 emulation results.
+
+## System entropy entrypoint and field ABI audit
+
+The experimental `cicaa_start_wireless_system(args)` starts the same supervised
+provider, but the supervisor opens its own trusted system random character
+device. It first tries /dev/urandom; only ENOENT permits trying /dev/random,
+the device documented for QNX 6.3.2. An existing untrusted or inaccessible
+node is not bypassed. A placeholder private pipe retains the tested mapping
+shape; its contents are never used as entropy. The existing external private
+stream API remains available. No timed jitter fallback is permitted. The
+read deadline, two independent 4096-byte pools, owner lock, watchdog, and
+exclusive wired/radio worker are unchanged. The system path was tested on
+Linux with OS random bytes and the real supervisor / fake provider and GAL;
+neither random bytes nor credentials are logged. No target RNG availability
+or quality claim is made. Do not start a system service from the HMI.
+
+QNX 6.3.2 documentation:
+https://qnx.com/developers/docs/6.3.2/neutrino/utilities/r/random.html
+
+The field libc dump has only three ELF section headers, so readelf's
+section-based symbol table was insufficient. The offline import tool now
+parses PT_DYNAMIC, the mapped string/symbol tables and the SysV hash directly;
+all addresses and hash indices are bounded. Versioned ELF or GNU-hash-only
+objects fail closed for separate review. On the private CIC dump
+SHA256 37cd08bc4322996713f71204eb4fa031bc55fcebf06aa45a94625700b72519f5,
+the parser found 1717 exports, including pipe, poll, fcntl, clock_gettime,
+and alarm, but not socketpair/getpeername (separate socket provider needed).
+The updated standalone probe builds SDK-free using the field-proven _exit
+startup and all eight of its strong imports resolve in the real target libc.
+It tests local pipe and socketpair data roundtrips without opening a network
+listener or touching flash. Built and host-tested but not run on the car.
+
+```sh
+python3 tools/build_cic_probe.py --cc sh4-linux-gnu-gcc --libc /private/libc.so.2 --out /tmp/cic-radio-probe
+```
+
+No new installable firmware is produced by these changes; the field-tested
+wired alpha remains intact. QNX radio/USB ABI and secure entropy availability
+remain deployment blockers.

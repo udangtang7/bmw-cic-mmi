@@ -13,7 +13,7 @@ int cicaa_start(void);
 int cicaa_busy(void);
 const char *cicaa_result(void);
 int cicaa_entropy(void *,unsigned char *,size_t,size_t *);
-static int wired,opens,closes,sessions;
+static int wired,opens,closes,sessions,system_entropy;
 int aa_usb_open(aa_log_fn lg,aa_status_fn st,int wait,aa_transport_t *t)
 {(void)lg;(void)st;(void)wait;memset(t,0,sizeof(*t));++opens;return 0;}
 void aa_usb_close(void){++closes;}
@@ -25,9 +25,9 @@ int aa_session(aa_transport_t *t,const aa_pki_t *p,aa_log_fn lg,aa_status_fn st,
     ++sessions;
     if(!wired){
         assert(cicaa_entropy(0,b,64,&got)==0&&got==64);
-        for(i=0;i<64;i++)assert(b[i]==(unsigned char)i);
+        if(!system_entropy)for(i=0;i<64;i++)assert(b[i]==(unsigned char)i);
         assert(cicaa_entropy(0,b,4032,&got)==0&&got==4032);
-        for(i=0;i<4032;i++)assert(b[i]==(unsigned char)(i+64));
+        if(!system_entropy)for(i=0;i<4032;i++)assert(b[i]==(unsigned char)(i+64));
         assert(cicaa_entropy(0,b,1,&got)!=0&&got==0);
         assert(t->send(t->ctx,(unsigned char *)"\030",1)==1);
         assert(t->recv(t->ctx,b,1,1000)==1&&b[0]==23);
@@ -48,6 +48,16 @@ static int launch_test(char **argv)
         "CIC","/test/fw","/test/bonds","5288"};
     unsigned char pool[8192];int fd[2],other[2],i,j,mode=atoi(argv[4]);
     struct timespec nap={0,10000000};
+    if(mode==5){
+        system_entropy=1;
+        assert(cicaa_start_wireless_system(args)==0);
+        assert(cicaa_start()==1);
+        assert(cicaa_start_wireless_system(args)==1);
+        wait_done();
+        assert(sessions==1&&strstr(cicaa_result(),"stage 7/7")&&opens==0&&closes==0);
+        puts("system entropy: full supervised session passed");
+        return 0;
+    }
     for(j=0;j<(mode==0?2:1);j++){
         assert(socketpair(AF_UNIX,SOCK_STREAM,0,fd)==0);
         memset(pool,0,4096);pool[0]=42;pool[1]=(unsigned char)(77+j);

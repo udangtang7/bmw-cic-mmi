@@ -8,9 +8,10 @@ import re
 import struct
 import subprocess
 import tempfile
+from check_cic_imports import audit
 
 ROOT = Path(__file__).resolve().parent
-IMPORTS = {"_init_libc", "exit", "open", "close", "read", "write", "dlopen", "dlsym"}
+IMPORTS = {"_init_libc", "_exit", "open", "close", "read", "write", "dlopen", "dlsym"}
 
 def run(*a):
     return subprocess.check_output([str(x) for x in a], text=True)
@@ -46,6 +47,7 @@ def main():
     p.add_argument("--prefix",default="sh4-linux-gnu-")
     p.add_argument("--cc",default="sh4-linux-gnu-gcc")
     p.add_argument("--out",type=Path,required=True)
+    p.add_argument("--libc",type=Path,help="Actual private QNX libc dump for loader import audit")
     a=p.parse_args()
     if a.out.exists():p.error("output must be a new directory")
     with tempfile.TemporaryDirectory() as td:
@@ -54,7 +56,10 @@ def main():
             "-fno-stack-protector","-fno-pic","-fno-pie","-fno-unwind-tables",
             "-fno-asynchronous-unwind-tables","-Wall","-Wextra","-Werror",
             "-c",ROOT/"cic-probe/probe.c","-o",t/"probe.o")
-        run(a.prefix+"as","-little","--isa=sh4","-o",t/"start.o",ROOT/"cic-probe/start.S")
+        # Only this isolated executable uses the field-proven _exit startup.
+        # Preserve the historical core smoke reproduction source.
+        (t/"start.S").write_text((ROOT/"cic-probe/start.S").read_text().replace(".long exit",".long _exit"))
+        run(a.prefix+"as","-little","--isa=sh4","-o",t/"start.o",t/"start.S")
         # Link-time trap only. Never copy it to the output or target.
         (t/"stub.S").write_text(".text\n"+"\n".join(
             f".global {s}\n.type {s},@function\n{s}:\n trapa #0\n.size {s},.-{s}" for s in sorted(IMPORTS))+"\n")
@@ -66,6 +71,9 @@ def main():
             "--dynamic-linker=/usr/lib/ldqnx.so.2","-Ttext-segment=0x08040000",
             "-e","_start","-o",exe,t/"start.o",t/"probe.o",t/"libc.so.2")
         report=validate(exe,a.prefix)
+        if a.libc:
+            report["actual_libc_audit"]=audit(exe,[a.libc])
+            if not report["actual_libc_audit"]["passed"]:raise ValueError("actual libc import audit failed")
         a.out.mkdir(parents=True)
         dest=a.out/"cic-probe"
         dest.write_bytes(exe.read_bytes())

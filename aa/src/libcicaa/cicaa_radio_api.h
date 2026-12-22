@@ -15,6 +15,9 @@ int cicaa_start_wireless_fds(int control_fd,int projection_fd,int entropy_fd);
  * only consumed on successful worker start. Paths must be trusted.
  * Never call with a legacy CarPlay radio owner active. */
 int cicaa_start_wireless_provider(const char *const args[11],int entropy_source);
+/* Trusted lab caller: same provider arguments, but helper opens only a
+ * system random character device. No seed file or weak fallback. */
+int cicaa_start_wireless_system(const char *const args[11]);
 /* Cancels only pending wireless bootstrap; returns 1 if requested.
  * Established sessions retain the existing cicaa_input(ByeBye) path. */
 int cicaa_cancel_wireless_pending(void);

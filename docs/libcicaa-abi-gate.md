@@ -24,7 +24,7 @@ python3 tools/check_libcicaa_abi.py --reference /tmp/libcicaa-reference.so \
   --candidate /path/to/libcicaa.experimental.so --wireless
 ```
 
-The wired HMI interface must be preserved, and all three wireless entry points
+The wired HMI interface must be preserved, and all four wireless entry points
 must exist. A changed import/dependency, dynamic tag or relocation type blocks
 this strict reference gate until reviewed. ELF flag differences are reported,
 not silently relabeled. Supply actual CIC provider ELF files with repeated
@@ -43,3 +43,8 @@ The separate [portable core](sdk-free-portable-core.md) and Linux SH4 TLS
 simulation can progress without those target libraries. Use the existing
 [ABI probe](cic-sdk-free-probe.md) to collect actual target data before attempting
 a replacement.
+
+Field 1.1.1 baseline (the user's measured binary) differs from 1.1.2:
+SHA256 11a37ce29df5e09a25a40422cb7e63c7e04583d74f0e8669183918800c7fbbaa;
+its DT_NEEDED list is libusbdi.so.2 and libc.so.2, not libasound.so.2.
+Use the field baseline when assessing replacements for this vehicle.

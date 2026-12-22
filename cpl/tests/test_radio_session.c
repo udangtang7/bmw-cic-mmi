@@ -62,9 +62,16 @@ static int rng(void *u,uint8_t *b,size_t n)
 { assert(u==(void *)1); memset(b,42,n); return 0; }
 #endif
 struct cp_wireless *cp_wireless_start_ap(struct rtl_usb *usb,const struct cp_wireless_ap_cfg *c)
-{ uint8_t b; assert(usb && !ap_live && !c->random(c->user,&b,1) && b==42);
+{ uint8_t b; assert(usb && !ap_live && !c->random(c->user,&b,1));
   #ifdef CP_RADIO_DAEMON_TEST
-  assert(!c->random(c->user,&b,1));printf("test entropy marker: %u\n",(unsigned)b);fflush(stdout);
+  if(!getenv("CIC_TEST_SYSTEM_ENTROPY")){
+      assert(b==42);
+      assert(!c->random(c->user,&b,1));printf("test entropy marker: %u\n",(unsigned)b);fflush(stdout);
+  }else{
+      assert(!c->random(c->user,&b,1));puts("system entropy delivered to provider");fflush(stdout);
+  }
+#else
+  assert(b==42);
 #endif
   if(fail_at==1){return NULL;} ac=*c; ap_live=alive=1; return &ap; }
 int cp_wireless_ap_alive(struct cp_wireless *w) { assert(w==&ap); return alive; }

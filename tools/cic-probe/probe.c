@@ -40,13 +40,14 @@ int main(void)
         "getpeername","send","recv",0};
     static const char *const usb_names[]={"usbd_connect","usbd_attach","usbd_io","usbd_disconnect",0};
     void *lib,*sock=0,*usb;
-    int fd,pair[2],roundtrip=0;
+    int fd,pair[2],roundtrip=0,pipe_ok=0;
+    int (*pipe_fn)(int *);
     unsigned char sent=0x5a,got=0;
     struct timespec a,b;
     int (*pair_fn)(int,int,int,int *);
     int (*clock_fn)(int,struct timespec *);
     unsigned (*alarm_fn)(unsigned);
-    out("CIC-PROBE-v1\n");
+    out("CIC-RADIO-PROBE-v2\n");
     lib=dlopen(0,C_NOW);
     report("libc_handle",lib!=0);
     if(!lib)return 2;
@@ -55,6 +56,13 @@ int main(void)
     if(!alarm_fn){out("alarm=NO\n");return 2;}
     alarm_fn(8);
     symbols(lib,libc_names);
+    pipe_fn=(int (*)(int *))dlsym(lib,"pipe");
+    if(pipe_fn&&!pipe_fn(pair)){
+        if(write(pair[1],&sent,1)==1&&read(pair[0],&got,1)==1&&got==sent)pipe_ok=1;
+        close(pair[0]);close(pair[1]);
+    }
+    report("pipe_roundtrip",pipe_ok);
+    got=0;
     clock_fn=(int (*)(int,struct timespec *))dlsym(lib,"clock_gettime");
     report("monotonic_clock",clock_fn&&!clock_fn(C_CLOCK,&a)&&!clock_fn(C_CLOCK,&b)&&
         a.tv_nsec>=0&&a.tv_nsec<1000000000L&&b.tv_nsec>=0&&b.tv_nsec<1000000000L&&
@@ -82,6 +90,7 @@ int main(void)
         }
     }
     report("local_socket_roundtrip",roundtrip);
+    report("local_radio_ipc_minimum",pipe_ok&&roundtrip);
     /* Only resolve symbols: no USB attach, radio access or firmware load. */
     usb=dlopen("libusbdi.so.2",C_NOW);
     report("libusbdi",usb!=0);symbols(usb,usb_names);

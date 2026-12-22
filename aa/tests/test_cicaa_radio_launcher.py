@@ -40,10 +40,12 @@ with tempfile.TemporaryDirectory() as work:
     hung = Path(work) / "hung-provider"
     hung.write_text("#!" + sys.executable + "\nimport signal,time\nsignal.signal(signal.SIGTERM,signal.SIG_IGN)\nopen('hung.ready','w').close()\nwhile True: time.sleep(0.1)\n")
     hung.chmod(0o700)
-    for mode in (0, 1, 2, 3, 4):
+    for mode in (0, 1, 2, 3, 4, 5):
         env = os.environ.copy()
-        if mode >= 2:
+        if 2 <= mode <= 4:
             env["CIC_TEST_HOLD_USB"] = "1"
+        if mode == 5:
+            env["CIC_TEST_SYSTEM_ENTROPY"] = "1"
         p = subprocess.Popen([worker, supervisor, str(hung) if mode == 4 else provider, str(lock), str(mode)],
                              cwd=work, preexec_fn=limits, env=env,
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
@@ -57,9 +59,12 @@ with tempfile.TemporaryDirectory() as work:
                 assert "test entropy marker: 77" in out and "test entropy marker: 78" in out, out
             if mode == 1:
                 assert "test entropy marker" not in out, out
+            if mode == 5:
+                assert "system entropy delivered to provider" in out and "system entropy: full supervised session passed" in out, out
+                assert "test entropy marker" not in out, out
             wait_for(lambda: not locked(lock, 0) and not locked(lock, 1))
         finally:
             if p.poll() is None:
                 p.kill()
                 p.wait()
-    print("HMI launcher: two real supervised sessions, partial TLS seed, cancel, HMI death and forced cleanup refusal passed")
+    print("HMI launcher: two real supervised sessions, partial TLS seed, cancel, HMI death, forced cleanup refusal and system entropy passed")

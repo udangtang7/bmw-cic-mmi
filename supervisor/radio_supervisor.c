@@ -71,7 +71,10 @@ static int entropy_open(const char *arg)
 {
     unsigned n;int fd;struct stat s;
     if(!strcmp(arg,"system")){
+        /* Neutrino 6.3.2 documents /dev/random, while /dev/urandom
+           is documented in later versions. No timer or jitter fallback. */
         fd=open("/dev/urandom",O_RDONLY|O_NONBLOCK);
+        if(fd<0&&errno==ENOENT)fd=open("/dev/random",O_RDONLY|O_NONBLOCK);
         if(fd<0)return -1;
         if(fstat(fd,&s)||!S_ISCHR(s.st_mode)){close(fd);return -1;}
     }else{
@@ -241,16 +244,19 @@ done:
  * HMI receives only a private control, projection and TLS seed stream. */
 static int hmi_mode(int argc,char **argv,long maxfd)
 {
-    unsigned v;int f[5],i,j,lock=-1,seed=-1,rc=1,pk[4];
+    unsigned v;int f[5],i,j,lock=-1,seed=-1,rc=1,pk[4],system_entropy;
     int p[2][2]={{-1,-1},{-1,-1}};
     unsigned char pool[SEED_BYTES];
     char texts[4][16],*provider[15];
     struct stat st;struct children c;memset(&c,0,sizeof(c));
     memset(pool,0,sizeof(pool));
     if(argc!=17||!secure_executable(argv[2])||argv[3][0]!='/')return 2;
-    /* f = source, control, projection, TLS output, HMI watchdog. */
+    system_entropy=!strcmp(argv[4],"system");
+    /* f = source (or empty placeholder pipe at fd 3), control, projection, TLS output, HMI watchdog. */
     for(i=0;i<5;i++){
-        if(uint_arg(argv[4+i],65535,&v)||v<3||v>=(unsigned long)maxfd)return 2;
+        if(i==0&&system_entropy)v=3;
+        else if(uint_arg(argv[4+i],65535,&v))return 2;
+        if(v<3||v>=(unsigned long)maxfd)return 2;
         f[i]=(int)v;
         for(j=0;j<i;j++)if(f[j]==f[i])return 2;
         if(fstat(f[i],&st)||cloexec(f[i]))return 2;
@@ -263,11 +269,13 @@ static int hmi_mode(int argc,char **argv,long maxfd)
     }
     if(fstat(f[0],&st)||(!S_ISSOCK(st.st_mode)&&
        (!S_ISFIFO(st.st_mode)||(fcntl(f[0],F_GETFL,0)&O_ACCMODE)!=O_RDONLY)))return 2;
+    if(system_entropy&&(!S_ISFIFO(st.st_mode)||(fcntl(f[0],F_GETFL,0)&O_ACCMODE)!=O_RDONLY))return 2;
     if(fstat(f[4],&st)||!S_ISFIFO(st.st_mode)||
        (fcntl(f[4],F_GETFL,0)&O_ACCMODE)!=O_RDONLY)return 2;
     hmi_watchdog=f[4];
     lock=radio_lock_open(argv[3],0);
     if(lock<0||!provider_free(lock)||stopped||hmi_gone())goto done;
+    if(system_entropy)close_fd(&f[0]);
     seed=entropy_open(argv[4]);if(seed<0)goto done;
     if(make_pair(p[0],0)||make_pair(p[1],1))goto done;
     /* Never expose the WPA2 bytes to HMI or TLS bytes to the provider.

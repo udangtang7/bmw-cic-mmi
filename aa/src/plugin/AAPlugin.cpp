@@ -265,6 +265,7 @@ static volatile int g_live_disp = 0;      /* AA video on screen */
 static volatile int g_live_user = 0;      /* user wants AA on screen */
 #include "aa_resume.h"
 static AaResume g_resume;                /* HMI thread only; no static constructor */
+static volatile unsigned g_display_serial = 0; // incremented only after native player confirms start
 static volatile unsigned g_resume_serial = 0; /* Connect retry generation, HMI writes */
 
 /* ---------------- iDrive -> Android keycodes ---------------- */
@@ -326,7 +327,7 @@ static void key_sample(int focus, const KeyMap* map) {
     if (!focus) {
         /* Only an actual TerminalUI key may resume an interrupted display. */
         if ((valid & (1u << 11)) && g_aa_polling && !g_user_off && g_resume.key()) {
-            g_live_user = g_resume.desired; alog("key -> resume AA display"); return;
+            g_live_user = g_resume.desired; ++g_resume_serial; alog("key -> resume AA display"); return;
         }
         aa_forward_key(values, valid);
         return;
@@ -337,6 +338,7 @@ static void key_sample(int focus, const KeyMap* map) {
     alog_val("AA focus gained (-1 unknown)", gained);
     if (g_aa_polling && !g_user_off && g_resume.focus(gained)) {
         g_live_user = g_resume.desired;
+        if (g_live_user) ++g_resume_serial;
         alog(g_live_user ? "focus back -> resume AA display" : "focus lost -> leave AA display");
     }
 }
@@ -360,6 +362,7 @@ static bool onVisible(void*, const KeyMap& map) {
     alog_val("AA page visible (-1 unknown)", visible);
     if (g_aa_polling && !g_user_off && g_resume.visibility(visible)) {
         g_live_user = g_resume.desired;
+        if (g_live_user) ++g_resume_serial;
         alog(g_live_user ? "visible -> resume AA display" : "hidden -> leave AA display");
     }
     return false;
@@ -1074,7 +1077,7 @@ struct NativeBackend {
     void message(const char* s) {
         /* AA video on screen -> open our TerminalUI page (iDrive keys come to us). */
         if (str_eq(s, "Player started.")) {
-            g_live_disp = 1; alog("display ON");
+            g_live_disp = 1; ++g_display_serial; alog("display ON");
             if (g_live_user && !g_user_off) {
                 g_resume.display_started(); app->triggerEvent(EVENT_OPEN_AA);
             }
@@ -1223,7 +1226,9 @@ static void status_show(bmw::PluginApp* app, const char* aa) {
 static void* aa_poll_thread(void*) {
     bmw::PluginApp* app = g_app;
     char st[96];
-    AaDisplayDemand demand = {0};
+    AaDisplayDemand demand = {0, 0, 0};
+    unsigned started_serial = g_display_serial;
+    unsigned long requested_at = 0;
     unsigned seen_retry = g_resume_serial;
     keymap_load();
     alog("=== AA session ===");
@@ -1238,9 +1243,16 @@ static void* aa_poll_thread(void*) {
         unsigned retry = g_resume_serial;
         if (retry != seen_retry && demand.manual_retry(auto_busy_control(), g_live_disp))
             seen_retry = retry;
+        // A queued native start is not a successful start. Retry boundedly only
+        // after the worker quiesces; do not retry after a confirmed display.
+        if (want && demand.requested && (unsigned long)(mono_ms() - requested_at) >= 3000UL &&
+            demand.retry_failed(!auto_busy_control() && !g_live_disp, g_display_serial != started_serial))
+            alog("display start unconfirmed -> retry");
         int cmd = demand.command(want, want && !demand.requested && live_video_ready());
+        unsigned before_request = g_display_serial;
         if (cmd && auto_request(cmd, cmd == 4 && proj && !user_wants)) {
             demand.accepted(cmd);
+            if (cmd == 1) { started_serial = before_request; requested_at = mono_ms(); }
             alog(cmd == 1 ? "AA video -> start display" :
                  (proj ? "user left AA -> stop display" : "AA exit -> stop display"));
         }
@@ -1316,6 +1328,7 @@ static void status_line(bmw::PluginApp* app) {
 }
 static void language_activate(bmw::PluginApp* app);
 static bool onPageFocus(void* obj, const KeyMap&) {
+    alog("main page focus event");
     bmw::PluginApp* app = static_cast<bmw::PluginApp*>(obj);
     language_activate(app);
     status_line(app);

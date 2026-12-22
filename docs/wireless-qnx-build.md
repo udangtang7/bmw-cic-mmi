@@ -70,3 +70,6 @@ The plan command and host regression ran without a QNX SDK; the real target
 build has not yet run because no verified target toolchain/sysroot was
 available on the development runner. Do not copy these experimental files
 over a presently working AAPlugin installation.
+
+See [SDK-free portable SH4 core](sdk-free-portable-core.md) for the actual
+portable DSO build and Linux SH4 emulation results.

@@ -151,3 +151,70 @@ legacy QNX toolchain, not the Linux USB fallback. It still needs the actual
 QNX USB and socket headers and target libraries. This is a reduced build
 dependency surface, not a fully SDK-free target port. The target linkage and
 radio hardware remain unverified; no 0.2.0 installer is generated yet.
+
+## SDK-free low-level RTL8821CU target build
+
+The real WLAN hardware controller (`rtl8821c.c`, register tables) and
+Bluetooth patchram loader (`bt_rtl_fw.c`) can now be linked as a separate
+native SH4/QNX-loader-compatible experimental DSO without Momentics:
+
+```sh
+python3 tools/build_radio_sh4.py --cc sh4-linux-gnu-gcc \
+  --libc /private/libc.so.2 --out /tmp/rtl-sh4
+```
+
+The build uses narrow, independently declared libc interfaces only; no
+Linux system headers, Linux CRT or runtime link stubs are distributed.
+FILE is opaque. It requires the actual target libc for the offline loader
+audit. Result: 75168-byte `libcic_radio_hw.experimental.so`, SHA256
+e759728090bb26109caf2eccc66031c9ff906f79faaadd1dc6ae688e830cd5a8.
+The target libc audit passed all 12 strong imports (including nanosleep,
+file reads and allocation). The ELF uses SysV hash and SH4 relocations.
+The existing driver owns neither device discovery nor USB I/O itself:
+it still requires the live USB transport callback table. The DSO is
+not the full radio provider and is not included in an installer.
+
+The host regression builds the same driver sources and parses the actual
+bundled WLAN firmware and Bluetooth patch/config; it rejects truncated
+firmware, checks TX descriptor checksum and exercises fake register
+read/write callbacks, including the mandatory RTL register quirk.
+
+```sh
+cc -std=c99 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror \
+  -I cpl/src/wireless -I cpl/src/bt -I cpl/src/common \
+  tools/radio-sh4-abi/test_driver.c cpl/src/wireless/rtl8821c.c \
+  cpl/src/wireless/rtl8821c_tables.c cpl/src/bt/bt_rtl_fw.c \
+  tools/portable-core/protocol_log.c -o /tmp/cic-radio-hw-test
+/tmp/cic-radio-hw-test
+```
+
+In parallel, an SDK-free passive enumeration executable uses the already
+field-tested libcicaa binary as a narrowly scoped USB ABI reference.
+The publicly documented QNX 6.3.2 connection API was compared to the
+reference's call and callback instructions: 48-byte connection parameters
+(zeroed reserved extension), 16-byte callbacks, 36-byte device instance,
+USB version 0x110, client version 0x101, count 3, wildcard 0xffffffff.
+The exact field baseline SHA256 is required to build this variant.
+It dynamically resolves libusbdi, establishes a passive callback connection,
+deduplicates interfaces, then disconnects before classifying the captured
+inventory with the actual automatic transport policy. It never attaches to a
+USB device, opens an endpoint or transmits a USB control request.
+
+```sh
+cc -std=c99 -Wall -Wextra -Werror -DCIC_USB_HOST_TEST \
+  tools/cic-probe/usb_passive.c -o /tmp/cic-passive-test
+/tmp/cic-passive-test
+python3 tools/build_cic_probe.py --cc sh4-linux-gnu-gcc \
+  --libc /private/libc.so.2 --baseline /private/libcicaa.so \
+  --usb-passive --out /tmp/usb-passive
+```
+
+The host classification test passed. The native executable's six direct
+libc imports resolve in the field dump, but the availability and behavior
+of the dynamically loaded USB callback library remain untested on the CIC.
+The USB struct sizes have build-time SH4 checks; disconnect callback
+quiescence, timeout and ABI behavior are assumed from the existing usage
+and must be validated on the real device. No actual RF operation,
+provider linking or new production installation is claimed.
+
+QNX API reference: https://www.qnx.com/developers/docs/6.3.2/ddk_en/usb/usbd_connect.html

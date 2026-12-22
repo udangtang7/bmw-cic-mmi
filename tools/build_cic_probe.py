@@ -16,7 +16,7 @@ IMPORTS = {"_init_libc", "_exit", "open", "close", "read", "write", "dlopen", "d
 def run(*a):
     return subprocess.check_output([str(x) for x in a], text=True)
 
-def validate(path, prefix):
+def validate(path, prefix, expected_imports=IMPORTS):
     raw = path.read_bytes()
     if raw[:7] != b"\x7fELF\x01\x01\x01" or struct.unpack_from("<HH", raw, 16) != (2, 42):
         raise ValueError("not little-endian SH executable")
@@ -30,7 +30,7 @@ def validate(path, prefix):
     if "(HASH)" not in dy or any(x in dy for x in ("GNU_HASH","TEXTREL","RUNPATH","RPATH","INIT_ARRAY","RELR")):
         raise ValueError("unexpected dynamic tags")
     actual=set(line.split()[-1] for line in sym.splitlines() if line.strip())
-    if actual != IMPORTS or "GLIBC" in run(prefix+"readelf","-VW",path):
+    if actual != expected_imports or "GLIBC" in run(prefix+"readelf","-VW",path):
         raise ValueError("unexpected imports: "+str(actual))
     relocs=sorted(set(re.findall(r"\bR_SH_\w+",run(prefix+"readelf","-rW",path))))
     if relocs!=["R_SH_JMP_SLOT"]:
@@ -48,21 +48,31 @@ def main():
     p.add_argument("--cc",default="sh4-linux-gnu-gcc")
     p.add_argument("--out",type=Path,required=True)
     p.add_argument("--libc",type=Path,help="Actual private QNX libc dump for loader import audit")
+    p.add_argument("--usb-passive",action="store_true",help="Passive field ABI enumeration")
+    p.add_argument("--baseline",type=Path,help="Private known-good libcicaa.so")
     a=p.parse_args()
+    imports=IMPORTS
+    source="probe.c"
+    if a.usb_passive:
+        if not a.baseline or hashlib.sha256(a.baseline.read_bytes()).hexdigest()!="11a37ce29df5e09a25a40422cb7e63c7e04583d74f0e8669183918800c7fbbaa":
+            p.error("passive USB ABI requires the exact known field baseline")
+        if not a.libc:p.error("passive USB ABI requires actual target libc")
+        source="usb_passive.c"
+        imports={"_init_libc","_exit","write","dlopen","dlsym","memcpy"}
     if a.out.exists():p.error("output must be a new directory")
     with tempfile.TemporaryDirectory() as td:
         t=Path(td)
         run(a.cc,"-m4","-ml","-Wa,--isa=sh4","-std=c99","-Os","-ffreestanding","-fno-builtin",
             "-fno-stack-protector","-fno-pic","-fno-pie","-fno-unwind-tables",
             "-fno-asynchronous-unwind-tables","-Wall","-Wextra","-Werror",
-            "-c",ROOT/"cic-probe/probe.c","-o",t/"probe.o")
+            "-c",ROOT/"cic-probe"/source,"-o",t/"probe.o")
         # Only this isolated executable uses the field-proven _exit startup.
         # Preserve the historical core smoke reproduction source.
         (t/"start.S").write_text((ROOT/"cic-probe/start.S").read_text().replace(".long exit",".long _exit"))
         run(a.prefix+"as","-little","--isa=sh4","-o",t/"start.o",t/"start.S")
         # Link-time trap only. Never copy it to the output or target.
         (t/"stub.S").write_text(".text\n"+"\n".join(
-            f".global {s}\n.type {s},@function\n{s}:\n trapa #0\n.size {s},.-{s}" for s in sorted(IMPORTS))+"\n")
+            f".global {s}\n.type {s},@function\n{s}:\n trapa #0\n.size {s},.-{s}" for s in sorted(imports))+"\n")
         run(a.prefix+"as","-little","--isa=sh4","-o",t/"stub.o",t/"stub.S")
         run(a.prefix+"ld","-EL","-shared","--hash-style=sysv","-soname","libc.so.2","-o",t/"libc.so.2",t/"stub.o")
         exe=t/"cic-probe"
@@ -70,12 +80,12 @@ def main():
             "-z","max-page-size=4096","-z","common-page-size=4096","-z","now",
             "--dynamic-linker=/usr/lib/ldqnx.so.2","-Ttext-segment=0x08040000",
             "-e","_start","-o",exe,t/"start.o",t/"probe.o",t/"libc.so.2")
-        report=validate(exe,a.prefix)
+        report=validate(exe,a.prefix,imports)
         if a.libc:
             report["actual_libc_audit"]=audit(exe,[a.libc])
             if not report["actual_libc_audit"]["passed"]:raise ValueError("actual libc import audit failed")
         a.out.mkdir(parents=True)
-        dest=a.out/"cic-probe"
+        dest=a.out/("cic-usb-passive" if a.usb_passive else "cic-probe")
         dest.write_bytes(exe.read_bytes())
         dest.chmod(0o755)
         (a.out/"probe-abi.json").write_text(json.dumps(report,indent=2)+"\n")

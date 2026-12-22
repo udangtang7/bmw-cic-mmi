@@ -122,6 +122,7 @@ enum {
     MODEL_STATUS = 182,            /* connection status text (kept, no label on the page) */
     MODEL_SCREEN = 186,
     ACTION_TRANSPORT = 192, MODEL_TRANSPORT = 246,
+    ACTION_PAIR = 193, MODEL_PAIR = 247, MODEL_PAIR_STATUS = 248,
     MODEL_BTN_FIRST = 240,         /* 240..245: button labels, same order as kBtnText */            /* "Screen: <mode>[ | Logs ON]" line */
     PAGE_MAIN = 10, PAGE_MAIN_FIRST = 11,
     AA_SCREEN = 210, AA_KEYS = 211,
@@ -258,6 +259,17 @@ typedef int (*fn_auto_start)(const char*const*,int);
 static fn_auto_start g_aa_start_auto=0;
 static fn_int g_aa_handoff_pending=0;
 static bool g_native_backend=false;
+static volatile int g_pair_active=0;
+static int g_pair_state=0;
+static char g_pair_code[7];
+static int (*g_pair_begin)()=0;
+static int (*g_pair_poll)(char*)=0;
+static int (*g_pair_confirm)(const char*)=0;
+static int (*g_pair_cancel)()=0;
+static void pair_refresh(bmw::PluginApp* app);
+static void pair_abort() {
+    if(g_pair_active&&g_pair_cancel){g_pair_cancel();g_pair_state=5;}
+}
 static int transport_mode() {
     // Separate mode markers: contradictory settings fail back to wired.
     int usb=file_exists(AAP_DIR "/radio/usb.only");
@@ -266,7 +278,7 @@ static int transport_mode() {
 }
 static bool transport_ready() {
     // Explicit lab enable: never activate the unverified radio on a stock alpha.
-    return file_exists(AAP_DIR "/radio/backend.on") && file_exists(AAP_DIR "/radio/ready.on");
+    return file_exists(AAP_DIR "/radio/backend21.on") && file_exists(AAP_DIR "/radio/ready.on");
 }
 static int start_selected() {
     if(!g_native_backend||!transport_ready()||transport_mode()==1)return g_aa_start();
@@ -1013,6 +1025,9 @@ static int autoconnect_ready();
 static void aux_cb(void* epoch, int, void* runnable) {
     if ((unsigned long)epoch == g_iba_epoch && !auto_is_shutdown() && pthread_self() == g_hmi_tid &&
         runnable == (void*)g_aux_run && ((IbaCurrentPU)iba_a(0x08d5c528UL))() == g_iba_pu) {
+#ifdef AAP_EXPERIMENTAL_AUTO_TRANSPORT
+        if(g_app&&g_pair_active)pair_refresh(g_app);
+#endif
         if (g_aux_job_connect) {
             g_aux_job_connect = 0;
             if (g_app && autoconnect_ready()) { alog("autoconnect"); onConnect(g_app, *reinterpret_cast<const bmw::Parcel*>(g_aux_parcel)); }
@@ -1043,7 +1058,11 @@ static int autoconnect_ready() {
 #ifdef AAP_EXPERIMENTAL_AUTO_TRANSPORT
     if(transport_ready()&&g_aa_handoff_pending&&g_aa_handoff_pending())retry=1;
 #endif
-    return !g_aa_polling && !g_user_off && !g_live_disp && retry && file_exists(AAP_LIB) &&
+    return
+#ifdef AAP_EXPERIMENTAL_AUTO_TRANSPORT
+           !g_pair_active &&
+#endif
+           !g_aa_polling && !g_user_off && !g_live_disp && retry && file_exists(AAP_LIB) &&
            !auto_busy_control() && !g_iba.owns_resources() && !g_iba_layer && !g_iba_source_changed
 #ifdef AAP_EXPERIMENTAL_AUTO_TRANSPORT
            && !g_iba.pending() && !g_iba_restore_failed && !g_iba_suspended
@@ -1063,6 +1082,9 @@ static void* aux_thread(void*) {
         if (d != disp) { disp = d; g_ptt_state = 0; if (g_aa_mic_hold) g_aa_mic_hold(d); }
         int want = d && g_aa_speech_want && g_aa_speech_want();
         if (want != g_speech_have) aux_queue();
+#ifdef AAP_EXPERIMENTAL_AUTO_TRANSPORT
+        if(g_pair_active)aux_queue();
+#endif
         long now = mono_ms();
         if (now - start >= 10000 && now - last_try >= 2000 && autoconnect_ready()) {
             last_try = now; g_aux_job_connect = 1; aux_queue();
@@ -1309,6 +1331,9 @@ static void location_activate(bmw::PluginApp* app);
 static void keys_install();
 static bool onConnect(void* obj, const bmw::Parcel&) {
     bmw::PluginApp* app = static_cast<bmw::PluginApp*>(obj);
+#ifdef AAP_EXPERIMENTAL_AUTO_TRANSPORT
+    if(g_pair_active)return true;
+#endif
     g_user_off = 0;
     language_activate(app);
     status_line(app);
@@ -1335,8 +1360,8 @@ static bool onConnect(void* obj, const bmw::Parcel&) {
         void* h = 0;
 #ifdef AAP_EXPERIMENTAL_AUTO_TRANSPORT
         g_native_backend=false;
-        if (file_exists(AAP_DIR "/radio/backend.on")) {
-            h=dlopen(AAP_DIR "/radio/libcicaa.experimental.so",2);
+        if (file_exists(AAP_DIR "/radio/backend21.on")) {
+            h=dlopen(AAP_DIR "/radio/libcicaa.pairui.so",2);
             if(h)g_native_backend=true;
         }
 #endif
@@ -1383,6 +1408,12 @@ static void status_line(bmw::PluginApp* app) {
 #ifdef AAP_EXPERIMENTAL_AUTO_TRANSPORT
     const char* mode=transport_mode()==1?"USB only":transport_mode()==2?"Wireless only":"Connection: automatic";
     ui(app,MODEL_TRANSPORT,transport_ready()?mode:"USB only (radio unavailable)");
+    ui(app,MODEL_PAIR,g_pair_state==2?"Confirm matching code":g_pair_active?"Cancel pairing":"Pair phone");
+    if(!g_pair_active)ui(app,MODEL_PAIR_STATUS,transport_ready()?"Phone paired":"Pairing not active");
+    else if(g_pair_state==2&&g_pair_code[0]){
+        char line[120];unsigned n=put_str(line,0,tr("Compare phone code: "));n=put_str(line,n,g_pair_code);line[n]=0;
+        ui(app,MODEL_PAIR_STATUS,line);
+    }
 #endif
     char b[128]; unsigned n = put_str(b, 0, tr("Screen: "));
     n = put_str(b, n, tr(kMode[screen_mode()]));
@@ -1404,6 +1435,9 @@ static bool onPageFocus(void* obj, const KeyMap&) {
  * closes AA, the poll thread sees the session end and stops the display. A later
  * Connect works without re-plugging the cable (libcicaa V59/V60). */
 static bool onDisconnect(void*, const bmw::Parcel&) {
+#ifdef AAP_EXPERIMENTAL_AUTO_TRANSPORT
+    pair_abort();
+#endif
     g_resume.cancel(); g_live_user = 0;
     if (g_aa_busy && g_aa_busy()) {
         /* Bootstrap has no GAL channel yet: never queue a ByeBye for a later session. */
@@ -1445,9 +1479,69 @@ static bool onAuto(void* obj, const bmw::Parcel&) {
     return true;
 }
 #ifdef AAP_EXPERIMENTAL_AUTO_TRANSPORT
+
+static void pair_refresh(bmw::PluginApp* app) {
+    if(!g_pair_active||!g_pair_poll)return;
+    char code[7];int state=g_pair_poll(code);
+    if(state==g_pair_state&&state!=2)return;
+    if(state==2&&g_pair_state==2&&str_eq(code,g_pair_code))return;
+    g_pair_state=state;
+    if(state==2){
+        char line[120];copy_str(g_pair_code,code,sizeof g_pair_code);
+        unsigned n=put_str(line,0,tr("Compare phone code: "));n=put_str(line,n,code);line[n]=0;
+        alog("pairing challenge displayed");
+        ui(app,MODEL_PAIR_STATUS,line);
+        ui(app,MODEL_PAIR,"Confirm matching code");
+        return;
+    }
+    g_pair_code[0]=0;
+    if(state==1||state==3||state==5){
+        ui(app,MODEL_PAIR,"Cancel pairing");
+        ui(app,MODEL_PAIR_STATUS,state==1?"Select BMW-CIC-MMI on phone":state==3?"Confirm on phone; waiting":"Cancelling pairing");
+        return;
+    }
+    g_pair_active=0;
+    int success=0;
+    if(state==4){
+        int fd=open(AAP_DIR "/radio/ready.on",O_WRONLY|O_CREAT|O_TRUNC,0600);
+        if(fd>=0){close(fd);success=1;g_user_off=0;g_aa_start=0;}
+    }
+    alog(success?"pairing succeeded":"pairing failed or cancelled");
+    status_line(app);
+    ui(app,MODEL_PAIR_STATUS,success?"Phone paired":"Pairing failed or cancelled");
+}
+static bool onPair(void* obj,const bmw::Parcel&) {
+    bmw::PluginApp* app=static_cast<bmw::PluginApp*>(obj);
+    if(g_pair_active){
+        /* Never confirm a code that has not already been displayed. */
+        if(g_pair_state==2&&g_pair_code[0]&&g_pair_confirm){
+            if(g_pair_confirm(g_pair_code)==0){alog("pairing code approved");g_pair_state=0;pair_refresh(app);return true;}
+        }
+        pair_abort();ui(app,MODEL_PAIR_STATUS,"Cancelling pairing");return true;
+    }
+    if(!file_exists(AAP_DIR "/radio/backend21.on")||!g_iba_marshal_ok||!g_aux_mtx_ok||!g_aux_tid_ok){
+        ui(app,MODEL_PAIR_STATUS,"Pairing unavailable");return true;
+    }
+    if(transport_ready()){ui(app,MODEL_PAIR_STATUS,"Phone paired");return true;}
+    if(g_aa_polling||(g_aa_busy&&g_aa_busy())||auto_busy_control()||g_iba.owns_resources()||g_iba_layer||g_iba_source_changed||g_iba.pending()||g_iba_restore_failed||g_iba_suspended){
+        ui(app,MODEL_PAIR_STATUS,"Disconnect Android Auto first");return true;
+    }
+    void* h=dlopen(AAP_DIR "/radio/libcicaa.pairui.so",2);
+    if(h){
+        g_pair_begin=(int(*)())dlsym(h,"cicaa_pair_begin");
+        g_pair_poll=(int(*)(char*))dlsym(h,"cicaa_pair_poll");
+        g_pair_confirm=(int(*)(const char*))dlsym(h,"cicaa_pair_confirm");
+        g_pair_cancel=(int(*)())dlsym(h,"cicaa_pair_cancel");
+    }
+    if(!h||!g_pair_begin||!g_pair_poll||!g_pair_confirm||!g_pair_cancel||g_pair_begin()){
+        ui(app,MODEL_PAIR_STATUS,"Pairing unavailable");return true;
+    }
+    alog("pairing started");g_user_off=1;g_pair_state=0;g_pair_active=1;pair_refresh(app);
+    return true;
+}
 static bool onTransport(void* obj,const bmw::Parcel&) {
     bmw::PluginApp* app=static_cast<bmw::PluginApp*>(obj);
-    if(!transport_ready()||g_aa_polling||auto_busy_control()||g_iba.owns_resources()||g_iba_layer||g_iba_source_changed)return true;
+    if(g_pair_active||!transport_ready()||g_aa_polling||auto_busy_control()||g_iba.owns_resources()||g_iba_layer||g_iba_source_changed)return true;
     int next=(transport_mode()+1)%3;
     const char* u=AAP_DIR "/radio/usb.only",*r=AAP_DIR "/radio/wireless.only";
     // Create desired override first; USB marker wins if cleanup fails.
@@ -1716,6 +1810,7 @@ extern "C" void* aap_create(bmw::IDispatcher& dispatcher, const char* name,
     add(app, ACTION_AUTO, &onAuto);
 #ifdef AAP_EXPERIMENTAL_AUTO_TRANSPORT
     add(app,ACTION_TRANSPORT,&onTransport);
+    add(app,ACTION_PAIR,&onPair);
 #endif
     KeyHandler keys = {app, &onKeys}, focus = {app, &onFocus}, vis = {app, &onVisible}, page = {app, &onPageFocus};
     app->addHandlerWithMap(AA_KEYS, keys);
@@ -1740,6 +1835,9 @@ extern "C" void* aap_create(bmw::IDispatcher& dispatcher, const char* name,
 
 extern "C" void aap_destroy(void* app) {
     if (!app) return;
+#ifdef AAP_EXPERIMENTAL_AUTO_TRANSPORT
+    pair_abort();
+#endif
     keys_restore();
     if (g_aux_tid_ok) { g_aux_stop = 1; pthread_join(g_aux_tid, 0); g_aux_tid_ok = 0; }   /* no plugin code may run after unload */
     auto_runtime_shutdown();

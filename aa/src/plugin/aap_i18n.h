@@ -42,6 +42,18 @@ static int aap_lang_select(int cic, int force_hu) {
 struct AapText { const char* t[AAP_LANGS]; };
 static const AapText kAapTexts[] = {
 #ifdef AAP_EXPERIMENTAL_AUTO_TRANSPORT
+ {{"Pair phone", "Pair phone", "Pair phone", "Pair phone", "Pair phone", "Pair phone", "Pair phone", "Telefon párosítása"}},
+ {{"Confirm matching code", "Confirm matching code", "Confirm matching code", "Confirm matching code", "Confirm matching code", "Confirm matching code", "Confirm matching code", "Egyező kód jóváhagyása"}},
+ {{"Cancel pairing", "Cancel pairing", "Cancel pairing", "Cancel pairing", "Cancel pairing", "Cancel pairing", "Cancel pairing", "Párosítás megszakítása"}},
+ {{"Phone paired", "Phone paired", "Phone paired", "Phone paired", "Phone paired", "Phone paired", "Phone paired", "Telefon párosítva"}},
+ {{"Pairing not active", "Pairing not active", "Pairing not active", "Pairing not active", "Pairing not active", "Pairing not active", "Pairing not active", "Párosítás inaktív"}},
+ {{"Compare phone code: ", "Compare phone code: ", "Compare phone code: ", "Compare phone code: ", "Compare phone code: ", "Compare phone code: ", "Compare phone code: ", "Egyezzen a telefon kódjával: "}},
+ {{"Select BMW-CIC-MMI on phone", "Select BMW-CIC-MMI on phone", "Select BMW-CIC-MMI on phone", "Select BMW-CIC-MMI on phone", "Select BMW-CIC-MMI on phone", "Select BMW-CIC-MMI on phone", "Select BMW-CIC-MMI on phone", "A telefonon válaszd a BMW-CIC-MMI-t"}},
+ {{"Confirm on phone; waiting", "Confirm on phone; waiting", "Confirm on phone; waiting", "Confirm on phone; waiting", "Confirm on phone; waiting", "Confirm on phone; waiting", "Confirm on phone; waiting", "Erősítsd meg a telefonon; várakozás"}},
+ {{"Cancelling pairing", "Cancelling pairing", "Cancelling pairing", "Cancelling pairing", "Cancelling pairing", "Cancelling pairing", "Cancelling pairing", "Párosítás megszakítása..."}},
+ {{"Pairing failed or cancelled", "Pairing failed or cancelled", "Pairing failed or cancelled", "Pairing failed or cancelled", "Pairing failed or cancelled", "Pairing failed or cancelled", "Pairing failed or cancelled", "Sikertelen vagy megszakított párosítás"}},
+ {{"Pairing unavailable", "Pairing unavailable", "Pairing unavailable", "Pairing unavailable", "Pairing unavailable", "Pairing unavailable", "Pairing unavailable", "Párosítás nem elérhető"}},
+ {{"Disconnect Android Auto first", "Disconnect Android Auto first", "Disconnect Android Auto first", "Disconnect Android Auto first", "Disconnect Android Auto first", "Disconnect Android Auto first", "Disconnect Android Auto first", "Előbb válaszd le az Android Autót"}},
  {{"Connection: automatic", "Connection: automatic", "Verbindung: automatisch", "Connection: automatic", "Connection: automatic", "Connection: automatic", "Connection: automatic", "Kapcsolat: automatikus"}},
  {{"USB only", "USB only", "Nur USB", "USB only", "USB only", "USB only", "USB only", "Csak USB"}},
  {{"Wireless only", "Wireless only", "Nur WLAN", "Wireless only", "Wireless only", "Wireless only", "Wireless only", "Csak vezeték nélküli"}},

@@ -215,8 +215,13 @@ def main():
             root.set("text","BMW CIC MMI")
             ET.SubElement(root.find("actions"),"raAction",id="192")
             ET.SubElement(root.find("models"),"raDataModel",id="246")
+            ET.SubElement(root.find("actions"),"raAction",id="193")
+            ET.SubElement(root.find("models"),"raDataModel",id="247")
+            ET.SubElement(root.find("models"),"raDataModel",id="248")
             components=root.find("hmiStates/hmiState/components")
             ET.SubElement(components,"button",id="18",action="192",text="Connection: automatic",model="246")
+            ET.SubElement(components,"button",id="19",action="193",text="Pair phone",model="247")
+            ET.SubElement(components,"label",id="20",text="Pairing not active",model="248")
             xml.write(args.out/"AAPlugin.xml",encoding="utf-8",xml_declaration=True)
     except (ValueError, OSError, subprocess.SubprocessError) as err:
         parser.exit(1, f"SDK-free build failed: {err}\n")

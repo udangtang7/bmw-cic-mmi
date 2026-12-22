@@ -519,3 +519,49 @@ The actual libsocket.so.2 and libusbdi.so.2 must still be audited and the
 combined HMI/backend/radio validated. No 0.2.0 installation zip is
 generated. The next installer must retain the previous wired version,
 stage the new files, perform loader/preflight checks and support rollback.
+
+## 0.2.1 alpha: iDrive first enrollment
+
+The HMI now has an explicit pairing action and model for a six-digit
+numeric-comparison code, including leading zeroes, Hungarian labels,
+confirmation, cancellation and result. The action is unavailable unless
+the new native backend is enabled and the audited HMI callback path is
+available. Active AA/video/closing sessions block enrollment, and an
+active pairing blocks manual and automatic connection attempts.
+The old terminal enrollment remains supported.
+
+The new HMI-side backend API spawns a dedicated pairing process with a
+private inherited UNIX stream (fd 3), not a public socket. The child
+sends only an eight-byte challenge frame; approval must echo the exact
+six digits in a separate frame. No key or BT address is passed to the
+HMI. Malformed input, EOF, mismatched code, duplicate approval and
+unconfirmed exit fail closed; on closure the child checks the stream
+during USB/pairing work. The UI publishes the ready marker only after
+a confirmed successful child exit. No HMI process-wide SIGPIPE change.
+Cancellation waits for the child to exit before allowing new AA work.
+One authenticated bond is supported; replacement/removal UI is not
+implemented. Interrupted publication can leave a protected bond requiring
+manual recovery; never overwrite it automatically.
+
+The fresh/upgrade package is separate from the 0.2.0 installer:
+`libcicaa.pairui.so`, `cic_radio_pair_ui`, `backend21.on` coexist with
+0.2.0's native files. The existing radio directory identity, seed,
+authenticated bond and legacy activation marker survive upgrades and
+rollback. An existing valid seed must not be re-provisioned. The loader
+checks all four new APIs, native socket ABI and USB interrupt symbol
+before enabling this backend. The old production wired library, DSP
+and other files are unchanged.
+
+Host tests: private child protocol with fragmented approval and leading
+zeros, wrong code, unsolicited input, parent EOF; real parent process
+launcher with split challenge, wrong code, duplicate start/approval,
+cancellation, bad frame, premature successful exit and already-paired
+refusal. Existing BT state-machine, private bond-store, AA worker and HMI
+launcher tests passed. Nine actual installer filesystem simulations passed
+including recovery to 0.2.0 with seed, bond and legacy markers retained.
+These are not proof of actual radio hardware operation, HMI layout,
+QNX socket or USB compatibility, or automatic return from vehicle overlays.
+Microphone/speech remain disabled in the experimental native backend.
+
+Build artifacts are SDK-free SH4; target libc imports audit passed.
+The 0.2.1 ZIP is a guarded experimental test, not a production release.

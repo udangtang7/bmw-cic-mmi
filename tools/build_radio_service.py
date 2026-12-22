@@ -72,7 +72,7 @@ def build(out, *, mbed=MBED, target_tool=None, cc="cc", nm="nm"):
     if target_tool:
         common += ["-m4", "-ml", "-D_QNX_SOURCE"]
         libs = {"cic_radio_provider": ["-lusbdi", "-lsocket", "-lm", "-lc"],
-                "cic_radio_pair": ["-lusbdi", "-lc"],
+                "cic_radio_pair": ["-lusbdi", "-lsocket", "-lc"],
                 "cic_radio_supervisor": ["-lsocket", "-lc"]}
         def execute(tool, args):
             return target_tool.run(tool, args)

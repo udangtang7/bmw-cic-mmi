@@ -14,6 +14,7 @@ from check_cic_imports import info,audit
 from check_libcicaa_abi import profile,compare,WIRED,RADIO
 A=ROOT/"aa/src/libcicaa"
 AA=ROOT/"aa"
+PAIR={"cicaa_pair_begin","cicaa_pair_poll","cicaa_pair_confirm","cicaa_pair_cancel"}
 
 def build(a):
     if a.out.exists():raise ValueError("use a new output directory")
@@ -28,7 +29,7 @@ def build(a):
         "-D__QNX__","-DCICAA_SDK_FREE","-DCICAA_EXPERIMENTAL_RADIO",
         '-DMBEDTLS_CONFIG_FILE="aa_crypto_config.h"']
     flags+=["-I"+str(p) for p in (ABI,A,AA/"src/common",ROOT/"shared",a.mbedtls/"include",a.mbedtls/"library")]
-    names="aa_core aa_usb_qnx cicaa aa_video aa_video_native aa_tcp aa_wl_bootstrap aa_wl_worker aa_radio_ipc aa_radio_projection aa_radio_runtime aa_radio_launcher".split()
+    names="aa_core aa_usb_qnx cicaa aa_video aa_video_native aa_tcp aa_wl_bootstrap aa_wl_worker aa_radio_ipc aa_radio_projection aa_radio_runtime aa_radio_launcher aa_pair_ui".split()
     with tempfile.TemporaryDirectory() as td:
         t=Path(td)
         spec=importlib.util.spec_from_file_location("aa_sdk_build",AA/"tools/build.py")
@@ -56,11 +57,11 @@ def build(a):
             o=t/(soname+".o");run(a.prefix+"as","-little","--isa=sh4","-o",o,asm)
             so=t/soname;run(a.prefix+"ld","-EL","-shared","--hash-style=sysv","-soname",soname,"-o",so,o);stubs.append(so)
         syms=symbols(a.prefix,combined,False,False)
-        if not (WIRED|RADIO|{"aa_session","aa_radio_runtime_open","mbedtls_ssl_handshake"})<=syms:
+        if not (WIRED|RADIO|PAIR|{"aa_session","aa_radio_runtime_open","mbedtls_ssl_handshake"})<=syms:
             raise ValueError("missing actual AA implementation")
         name="libcicaa.experimental.so";out=t/name
         script=t/"exports.map"
-        script.write_text("{global: "+"; ".join(sorted(WIRED|RADIO))+"; local: *;};\n")
+        script.write_text("{global: "+"; ".join(sorted(WIRED|RADIO|PAIR))+"; local: *;};\n")
         run(a.prefix+"ld","-EL","-shared","--hash-style=sysv","-z","norelro","-z","nocombreloc",
             "-z","max-page-size=4096","-z","common-page-size=4096","-z","defs","-Bsymbolic-functions","--gc-sections",
             "--version-script",script,"-soname",name,"-o",out,combined,*stubs)
@@ -70,7 +71,7 @@ def build(a):
             raise ValueError("linked DSO discarded required code")
         if d["kind"]!=3 or d["elf_flags"]!=9 or d["load_alignments"]!=[4096] or d["linux_versions"]:
             raise ValueError("wrong SH4 DSO metadata")
-        if d["exports"]!=(WIRED|RADIO):raise ValueError("bad public API")
+        if d["exports"]!=(WIRED|RADIO|PAIR):raise ValueError("bad public API")
         if set(d["dynamic_tags"])-set(ref["dynamic_tags"]) or set(d["relocations"])-set(ref["relocations"]):
             raise ValueError(f"new loader tags {set(d['dynamic_tags'])-set(ref['dynamic_tags'])} or relocations {set(d['relocations'])-set(ref['relocations'])}")
         actual={k:sorted(set(v)&d["imports"]) for k,v in groups.items()}

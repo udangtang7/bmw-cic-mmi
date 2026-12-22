@@ -10,3 +10,7 @@ $cc $flags ${TEST_CFLAGS:-} -Icpl/src -Icpl/src/radio_service cpl/tests/test_bt_
 "$work/pair"
 $cc $flags ${TEST_CFLAGS:-} -Ishared -Icpl/src -Icpl/src/common \
     -c cpl/src/radio_service/cp_radio_pair_main.c -o "$work/pair-main.o"
+$cc $flags ${TEST_CFLAGS:-} -ffunction-sections -fdata-sections -Wl,--gc-sections \
+    -Ishared -Icpl/src -Icpl/src/radio_service cpl/tests/test_pair_ui_child.c -o "$work/ui-child"
+"$work/ui-child"
+python3 aa/tests/test_pair_ui.py

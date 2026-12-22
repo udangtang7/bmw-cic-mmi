@@ -3,6 +3,7 @@
 #include "cp_local_byte_io.h"
 #include "cic/usb_rtl8821cu_qnx.h"
 #include "radio_owner_lock.h"
+#include "radio_diag.h"
 #include "bt_pair_store.h"
 #include <poll.h>
 #include <errno.h>
@@ -146,13 +147,14 @@ int main(int argc,char **argv)
     struct cp_radio_session *session=NULL;
     struct cp_radio_ipc *ipc=NULL;
     struct sigaction action;
-    int fds[3]={-1,-1,-1},i,rc=1,lock=-1;
+    int fds[3],i,rc=1,lock=-1;
     unsigned wd;
     int wdflags;
     struct stat wstat;
+    memset(fds,0xff,sizeof fds);
     memset(&c,0,sizeof(c));memset(&pool,0,sizeof(pool));memset(&action,0,sizeof(action));
     if(configure(&c,argc,argv,fds)){
-        fprintf(stderr,"usage: cic-radio-service CONTROL_FD PROJECTION_FD ENTROPY_FD BT_MAC WIFI_MAC SDP_UUID_HEX RFCOMM_CHANNEL SSID FW_DIR BOND_DIR TCP_PORT [WATCHDOG_FD LOCK_FILE]\n");
+        radio_diag(2,"usage: cic-radio-service CONTROL_FD PROJECTION_FD ENTROPY_FD BT_MAC WIFI_MAC SDP_UUID_HEX RFCOMM_CHANNEL SSID FW_DIR BOND_DIR TCP_PORT [WATCHDOG_FD LOCK_FILE]\n");
         return 2;
     }
     if(argc==14){
@@ -163,6 +165,9 @@ int main(int argc,char **argv)
            fcntl((int)wd,F_SETFD,FD_CLOEXEC)<0)return 2;
         watchdog=(int)wd;
     }
+#ifdef CP_RADIO_STANDALONE_SIGPIPE
+    if(signal(SIGPIPE,SIG_IGN)==SIG_ERR)return 1;
+#endif
     if(pthread_mutex_init(&pool.lock,NULL))return 1;
     action.sa_handler=on_signal;sigemptyset(&action.sa_mask);
     if(sigaction(SIGTERM,&action,NULL)||sigaction(SIGINT,&action,NULL))goto done;
@@ -205,6 +210,6 @@ done:
     for(i=0;i<3;i++)if(fds[i]>=0)close(fds[i]);
     cp_ap_secure_clear(pool.bytes,sizeof(pool.bytes));
     pthread_mutex_destroy(&pool.lock);
-    if(rc)fprintf(stderr,"cic-radio-service: session ended or startup failed\n");
+    if(rc)radio_diag(2,"cic-radio-service: session ended or startup failed\n");
     return rc;
 }

@@ -322,3 +322,90 @@ linkage. The SDK-free engine is not an executable service or HMI plug-in.
 The real USB library export audit (interrupt endpoint) and on-car execution
 are not completed; no radio activation, new 0.2 installer or overwrite of the
 tested 0.1.1 alpha is authorized by this build.
+
+## SDK-free standalone radio processes
+
+The engine is now linked into the actual provider process with its session
+lifecycle, authenticated-bond store, real lwIP projection listener, control
+IPC and byte bridge. The independent supervisor owns process launch,
+descriptor hygiene, entropy delivery and the watchdog. A third independent
+program handles local terminal numeric-comparison Bluetooth enrollment.
+None includes the production CarPlay owner or replaces the HMI DSO.
+
+```sh
+python3 tools/build_radio_process_sh4.py --cc sh4-linux-gnu-gcc \
+  --libc /private/libc.so.2 --baseline /private/libcicaa.so \
+  --out /tmp/rtl-sh4-processes
+# Optional: --socket-lib /private/libsocket.so.2 --usb-lib /private/libusbdi.so.2
+```
+
+With the known C1A field libc and AA baseline, the SDK-free build produced:
+
+| Experimental executable | C sources | Bytes | libc imports | socket imports | USB imports |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| cic_radio_provider.experimental | 67 | 325912 | 80 | 4 | 19 |
+| cic_radio_supervisor.experimental | 1 | 12652 | 32 | 4 | 0 |
+| cic_radio_pair.experimental | 8 | 30880 | 46 | 0 | 19 |
+
+All three have native ELF32 little-endian SH4 executable headers, QNX
+`/usr/lib/ldqnx.so.2` interpreter, SysV hash, 4 KiB load alignment, and
+only audited relocation types (jump-slot, and provider global-data).
+All direct libc imports match the real field libc. The build checks
+the actual compiled implementation symbols, rather than a dummy provider.
+Link-time-only trap stubs are never emitted in the output directory.
+The binaries are explicitly marked experimental, not installation payloads.
+
+SHA256 results:
+- provider: `8df55451c2ed2b2321529882003acd41a4ba163e51323ea49e486e64bc756189`
+- supervisor: `9283ad0126f86b9e657df0a2afa619f158cb4e14f5b7cc7215f68e2ec227383c`
+- pair: `ad059a6dc5af7a0a1070159e2e2e02dfb64ec6eb016bf0cedd75093deb0e81fe`
+
+The startup passes argc/argv/envp/auxv to the real _init_libc and restores
+the argument registers for main. Its stack layout and FPSCR startup value
+were compared against the field CICAALIVE.BIN entry instructions. It
+uses _exit (as the successful 1.1 smoke test did); cleanup is explicit
+in each program. The new startup has not itself executed on CIC.
+
+File checks use stat64/lstat64/fstat64 and 64-bit record locks with static
+layout assertions, preserving complete inode comparisons and the existing
+owner/mode checks. Where unsupported by the old API, O_NOFOLLOW is not
+invented, and the pre-existing owner-only trusted directory and descriptor
+identity verification remain mandatory. Native OS socket declarations are
+isolated from the lwIP translation unit. Old Neutrino may lack both
+MSG_NOSIGNAL and SO_NOSIGPIPE. The standalone build therefore explicitly
+ignores SIGPIPE within its private provider/supervisor processes, never
+changes the HMI process signal disposition, and resets the supervisor's
+ignored SIGPIPE before launching a child. The pairing prompt rejects
+on a failure to display the comparison digits. Detailed engine logging
+is still the portable profile's no-op sink; process-level errors remain.
+
+Sources for the narrow ABI review (the independent headers are not the SDK):
+- https://github.com/vocho/openqnx/blob/master/trunk/lib/c/public/sys/stat.h
+- https://github.com/vocho/openqnx/blob/master/trunk/lib/c/public/fcntl.h
+- https://github.com/vocho/openqnx/blob/master/trunk/lib/c/public/sys/poll.h
+- https://github.com/vocho/openqnx/blob/master/trunk/lib/c/public/signal.h
+- https://github.com/vocho/openqnx/blob/master/trunk/lib/c/public/sys/wait.h
+- https://github.com/vocho/openqnx/blob/master/trunk/lib/c/public/confname.h
+- https://github.com/vocho/openqnx/blob/master/trunk/lib/c/public/sys/target_nto.h
+- https://github.com/vocho/openqnx/blob/master/trunk/lib/c/public/termios.h
+- https://qnx.com/developers/docs/6.3.2/neutrino/lib_ref/u/unix_proto.html
+- https://developers.qnx.com/developers/docs/6.3.2/neutrino/lib_ref/s/socketpair.html
+- https://github.com/rust-lang/libc/blob/main/src/unix/nto/mod.rs
+  (later QNX socket constants, not proof of the installed C1A stack).
+
+The actual socket library is not in the existing ABI dump. While the
+native UNIX address layout is documented by QNX 6.3.2, the numeric
+socket constants were cross-checked against later Neutrino declarations
+and are not yet verified on the CIC itself. The installed libusbdi
+export for interrupt setup is also unverified. Hence all three binaries
+still have `target_full_audit_passed: false`, and none has device runtime
+verification. Host tests exercise independent processes, entropy
+rejection, protected pairing storage, duplicate-owner rejection, watchdog
+and cleanup, the legacy SIGPIPE path, real lwIP data transfer, and wired
+transport selection. They do not prove radio operation on the car.
+
+Remaining release blockers: build the real native AA worker/backend with
+its HMI launcher (without global SIGPIPE changes), verify socket/USB
+provider ABI, native secure entropy availability and actual supported
+adapter/phone association. Keep the existing working wired alpha intact;
+no 0.2 installation package is produced by this step.

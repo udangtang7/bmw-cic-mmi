@@ -1,5 +1,6 @@
 /* Standalone single-threaded supervisor; no HMI or radio/protocol objects. */
 #include "radio_owner_lock.h"
+#include "radio_diag.h"
 #include <errno.h>
 #include <limits.h>
 #include <poll.h>
@@ -103,7 +104,7 @@ static int send_seed(int fd,const unsigned char *seed)
 {
     unsigned used=0;int64_t start=now_ms();
     if(start<0||nonblocking(fd))return -1;
-#ifndef MSG_NOSIGNAL
+#if !defined(MSG_NOSIGNAL) && !defined(CP_RADIO_STANDALONE_SIGPIPE)
 #ifdef SO_NOSIGPIPE
     {int one=1;if(setsockopt(fd,SOL_SOCKET,SO_NOSIGPIPE,&one,sizeof(one)))return -1;}
 #else
@@ -113,7 +114,7 @@ static int send_seed(int fd,const unsigned char *seed)
     while(used<SEED_BYTES&&!stopped){
         ssize_t n;
         if(wait_ready(fd,POLLOUT,start+1000))return -1;
-#ifdef MSG_NOSIGNAL
+#if defined(MSG_NOSIGNAL) && !defined(CP_RADIO_STANDALONE_SIGPIPE)
         n=send(fd,seed+used,SEED_BYTES-used,MSG_NOSIGNAL);
 #else
         n=send(fd,seed+used,SEED_BYTES-used,0);
@@ -149,6 +150,9 @@ static pid_t spawn(char *const args[],const int *keep,unsigned n,long maxfd)
         int fd;unsigned i;
         for(fd=3;fd<maxfd;fd++)if(!kept(fd,keep,n))close(fd);
         for(i=0;i<n;i++)if(fcntl(keep[i],F_SETFD,0)<0)_exit(127);
+#ifdef CP_RADIO_STANDALONE_SIGPIPE
+        if(signal(SIGPIPE,SIG_DFL)==SIG_ERR)_exit(127);
+#endif
         execv(args[0],args);_exit(127);
     }
     return pid;
@@ -315,11 +319,14 @@ int main(int argc,char **argv)
     int hmi=argc>1&&!strcmp(argv[1],"--hmi");
     if(!hmi&&(argc!=14||!secure_executable(argv[1])||!secure_executable(argv[2])||argv[3][0]!='/'||
        uint_arg(argv[5],10,&attempts)||!attempts)){
-        fprintf(stderr,"usage: cic-radio-supervisor PROVIDER_PATH AA_CLIENT_PATH LOCK_FILE ENTROPY_FD_OR_system ATTEMPTS BT_MAC WIFI_MAC SDP_UUID_HEX RFCOMM_CHANNEL SSID FW_DIR BOND_DIR TCP_PORT\n");
+        radio_diag(2,"usage: cic-radio-supervisor PROVIDER_PATH AA_CLIENT_PATH LOCK_FILE ENTROPY_FD_OR_system ATTEMPTS BT_MAC WIFI_MAC SDP_UUID_HEX RFCOMM_CHANNEL SSID FW_DIR BOND_DIR TCP_PORT\n");
         return 2;
     }
     for(i=0;i<3;i++)if(fcntl((int)i,F_GETFD)<0)return 2;
     maxfd=sysconf(_SC_OPEN_MAX);if(maxfd<16||maxfd>INT_MAX)return 2;
+#ifdef CP_RADIO_STANDALONE_SIGPIPE
+    if(signal(SIGPIPE,SIG_IGN)==SIG_ERR)return 1;
+#endif
     memset(&action,0,sizeof(action));action.sa_handler=on_signal;sigemptyset(&action.sa_mask);
     if(sigaction(SIGTERM,&action,NULL)||sigaction(SIGINT,&action,NULL))return 1;
     action.sa_handler=SIG_DFL;if(sigaction(SIGCHLD,&action,NULL))return 1;
@@ -327,13 +334,13 @@ int main(int argc,char **argv)
     if(sigprocmask(SIG_UNBLOCK,&mask,NULL))return 1;
     if(hmi)return hmi_mode(argc,argv,maxfd);
     lock=radio_lock_open(argv[3],0);
-    if(lock<0){fprintf(stderr,"radio supervisor: owner lock unavailable\n");goto done;}
+    if(lock<0){radio_diag(2,"radio supervisor: owner lock unavailable\n");goto done;}
     entropy=entropy_open(argv[4]);
-    if(entropy<0){fprintf(stderr,"radio supervisor: secure entropy unavailable\n");goto done;}
+    if(entropy<0){radio_diag(2,"radio supervisor: secure entropy unavailable\n");goto done;}
     for(i=0;i<attempts&&!stopped;i++){
         int64_t start,now;
         last=attempt(argv,entropy,lock,maxfd);
-        if(last<0){fprintf(stderr,"radio supervisor: startup or cleanup failed; no retry\n");goto done;}
+        if(last<0){radio_diag(2,"radio supervisor: startup or cleanup failed; no retry\n");goto done;}
         if(i+1==attempts||stopped)break;
         /* Bounded exponential retry; no overlapping radio sessions. */
         start=now_ms();if(start<0)goto done;

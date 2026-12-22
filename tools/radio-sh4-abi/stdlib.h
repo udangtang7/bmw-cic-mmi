@@ -8,4 +8,5 @@ void *realloc(void *,size_t);
 unsigned long strtoul(const char *,char **,int);
 int atoi(const char *);
 void abort(void) __attribute__((noreturn));
+int mkstemp(char *);
 #endif

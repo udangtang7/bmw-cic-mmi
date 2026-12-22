@@ -257,6 +257,7 @@ static fn_int g_aa_start = 0, g_aa_busy = 0, g_aa_proj = 0;
 typedef int (*fn_auto_start)(const char*const*,int);
 static fn_auto_start g_aa_start_auto=0;
 static fn_int g_aa_handoff_pending=0;
+static bool g_native_backend=false;
 static int transport_mode() {
     // Separate mode markers: contradictory settings fail back to wired.
     int usb=file_exists(AAP_DIR "/radio/usb.only");
@@ -265,10 +266,10 @@ static int transport_mode() {
 }
 static bool transport_ready() {
     // Explicit lab enable: never activate the unverified radio on a stock alpha.
-    return file_exists(AAP_DIR "/radio/ready.on");
+    return file_exists(AAP_DIR "/radio/backend.on") && file_exists(AAP_DIR "/radio/ready.on");
 }
 static int start_selected() {
-    if(!transport_ready()||transport_mode()==1)return g_aa_start();
+    if(!g_native_backend||!transport_ready()||transport_mode()==1)return g_aa_start();
     if(!g_aa_start_auto)return -1;
     static const char* const args[11]={
         AAP_DIR "/radio/cic_radio_supervisor", AAP_DIR "/radio/cic_radio_provider",
@@ -1331,7 +1332,15 @@ static bool onConnect(void* obj, const bmw::Parcel&) {
     }
     if (!g_aa_start) {
         if (!file_exists(AAP_LIB)) { ui(app, MODEL_STATUS, "libcicaa.so missing (install)"); return true; }
-        void* h = dlopen(AAP_LIB, 2 /* RTLD_NOW */);
+        void* h = 0;
+#ifdef AAP_EXPERIMENTAL_AUTO_TRANSPORT
+        g_native_backend=false;
+        if (file_exists(AAP_DIR "/radio/backend.on")) {
+            h=dlopen(AAP_DIR "/radio/libcicaa.experimental.so",2);
+            if(h)g_native_backend=true;
+        }
+#endif
+        if(!h)h=dlopen(AAP_LIB, 2 /* RTLD_NOW */);
         if (!h) { ui(app, MODEL_STATUS, "Could not load libcicaa.so"); return true; }
         g_aa_start = (fn_int)dlsym(h, "cicaa_start");
         g_aa_busy = (fn_int)dlsym(h, "cicaa_busy");

@@ -218,3 +218,57 @@ and must be validated on the real device. No actual RF operation,
 provider linking or new production installation is claimed.
 
 QNX API reference: https://www.qnx.com/developers/docs/6.3.2/ddk_en/usb/usbd_connect.html
+
+### SDK-free USB transport DSO (experimental)
+
+The hardware driver and actual QNX USB callback backend now link together:
+
+```sh
+python3 tools/build_radio_sh4.py --cc sh4-linux-gnu-gcc \
+  --libc /private/libc.so.2 --baseline /private/libcicaa.so \
+  --usb-transport --out /tmp/rtl-sh4-transport
+```
+
+The 88,456-byte `libcic_radio_transport.experimental.so` has SHA256
+`c16d5d3266e2301cca495f7717a6ad500dd0e2fec216a0e2862ada47b94e9106`.
+All 23 direct libc imports match the actual dump. 18 of 19 USB imports
+are present in the field-proven AA binary; the remaining
+`usbd_setup_interrupt` is documented in the 6.3.2 DDK, but not verified
+against the installed USB library. Supply `--usb-lib /private/libusbdi.so.2`
+for a complete offline loader audit. Link-only stand-ins are not included
+in the output. The report explicitly distinguishes libc-only and complete
+import checks from device runtime verification.
+
+The reconstructed ABI is limited to the required functions, aligned
+USB endpoint fields and connection structure; the SDK-free profile uses
+default condition-variable attributes and realtime waits (as the field AA
+backend did). The original binary's bulk OUT setup uses flag 2, bulk IN
+uses 5 (IN + short transfers), infinite I/O timeout is 0xffffffff, status
+mask 0xff000000 and completion 0x01000000. No storage-mode eject is
+performed in the SDK-free profile. The adapter must already enumerate as
+a supported WLAN device.
+
+The host fake executes the same QNX USB backend and covers control
+transfers, short transfer rejection, bulk OUT ZLP, oversized IN, pending
+IN with changed capacity, duplicate and stale-generation events, matching
+Wi-Fi and Bluetooth interfaces on one adapter, disconnect, cancellation
+and mixed-device rejection. Run:
+
+```sh
+cc -std=c99 -Wall -Wextra -Werror -pthread -Icpl/src -Icpl/src/common \
+  -idirafter tools/radio-sh4-abi cpl/tests/test_usb_rtl_transport.c \
+  tools/portable-core/protocol_log.c -o /tmp/cic-transport-test
+/tmp/cic-transport-test
+```
+
+If an asynchronous abort does not finish, the device instance remains
+quarantined. The caller must stop transfer threads before closing, and must
+not unload the transport DSO while callbacks may still be outstanding.
+These teardown conditions need target verification and supervisor integration.
+The DSO is not a full wireless Android Auto provider and must not replace
+any production head-unit library. No installer is released by this step.
+
+Public references:
+- https://get.qnx.com/developers/docs/6.3.2/ddk_en/usb/usbd_attach.html
+- https://get.qnx.com/developers/docs/6.3.2/ddk_en/usb/usbd_setup_bulk.html
+- https://get.qnx.com/developers/docs/6.3.2/ddk_en/usb/usbd_setup_interrupt.html

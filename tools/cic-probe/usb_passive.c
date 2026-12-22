@@ -9,7 +9,7 @@
 #endif
 #include "../../aa/src/libcicaa/aa_connection_policy.h"
 typedef struct {uint32_t vid,pid,cls,sub,proto;} ident_t;
-typedef struct {uint8_t path,devno,reserved[2];ident_t ident;
+typedef struct {uint8_t path,devno;uint16_t generation;ident_t ident;
                 uint32_t config,iface,alternate;} instance_t;
 typedef struct {uint32_t count;void (*insert)(void *,instance_t *);
                 void (*remove)(void *,instance_t *);void (*event)(void *,instance_t *,uint16_t);} funcs_t;
@@ -21,6 +21,7 @@ typedef struct {const char *path;uint16_t vusb,vusbd;uint32_t flags;int argc;
 ASSERT(instance_size,sizeof(instance_t)==36);
 ASSERT(connect_size,sizeof(connect_t)==48);
 ASSERT(funcs_size,sizeof(funcs_t)==16);
+ASSERT(generation_offset,__builtin_offsetof(instance_t,generation)==2);
 ASSERT(ident_offset,__builtin_offsetof(instance_t,ident)==4);
 ASSERT(iface_offset,__builtin_offsetof(instance_t,iface)==28);
 ASSERT(ident_ptr_offset,__builtin_offsetof(connect_t,ident)==24);
@@ -33,7 +34,7 @@ static int overflow;
 static void inserted(void *c,instance_t *d)
 {
     unsigned i;(void)c;
-    for(i=0;i<count;i++)if(seen[i].path==d->path&&seen[i].devno==d->devno&&
+    for(i=0;i<count;i++)if(seen[i].path==d->path&&seen[i].devno==d->devno&&seen[i].generation==d->generation&&
         seen[i].config==d->config&&seen[i].iface==d->iface&&seen[i].alternate==d->alternate)break;
     if(i==32){overflow=1;return;}
     seen[i]=*d;if(i==count)count++;
@@ -42,7 +43,7 @@ static void removed(void *c,instance_t *d)
 {
     unsigned i=0;(void)c;
     while(i<count){
-        if(seen[i].path==d->path&&seen[i].devno==d->devno)seen[i]=seen[--count];
+        if(seen[i].path==d->path&&seen[i].devno==d->devno&&seen[i].generation==d->generation)seen[i]=seen[--count];
         else i++;
     }
 }
@@ -61,8 +62,8 @@ static int classify(void)
 #include <assert.h>
 int main(void)
 {
-    instance_t radio={1,2,{0,0},{0x0bda,0xc820,0xff,0xff,0xff},1,2,0};
-    instance_t phone={1,3,{0,0},{0x18d1,0x2d00,0xff,0,0},1,0,0};
+    instance_t radio={1,2,1,{0x0bda,0xc820,0xff,0xff,0xff},1,2,0};
+    instance_t phone={1,3,1,{0x18d1,0x2d00,0xff,0,0},1,0,0};
     unsigned i;inserted(0,&radio);inserted(0,&radio);
     assert(count==1&&classify()==AA_DEVICE_RADIO);
     inserted(0,&phone);assert(aa_connection_select(AA_MODE_AUTO,classify())==AA_PATH_USB);

@@ -26,11 +26,45 @@
 #include "aa_usb.h"
 #include "cic_entropy.h"
 #include "aap_paths.h"
+#ifdef CICAA_EXPERIMENTAL_RADIO
+#include "aa_radio_runtime.h"
+#include "cicaa_radio_api.h"
+#endif
 
 static char g_status[128] = "not started";
 static char g_result[192] = "";
 static volatile int g_busy = 0;
 static int g_logon = 0;
+#ifdef CICAA_EXPERIMENTAL_RADIO
+/* Same in-process AA state/APIs for USB and wireless; never run both. */
+struct radio_request { int control,projection,entropy; };
+static pthread_mutex_t g_start_lock=PTHREAD_MUTEX_INITIALIZER;
+static int g_radio_selected,g_radio_cancel,g_radio_pending;
+static struct aa_radio_runtime g_radio;
+static int radio_guard(void *unused)
+{
+    int allowed;(void)unused;
+    pthread_mutex_lock(&g_start_lock);
+    allowed=g_radio_selected&&!g_radio_cancel;
+    pthread_mutex_unlock(&g_start_lock);
+    return allowed;
+}
+static void radio_pending_done(void)
+{
+    pthread_mutex_lock(&g_start_lock);g_radio_pending=0;pthread_mutex_unlock(&g_start_lock);
+}
+#endif
+static void worker_done(void)
+{
+#ifdef CICAA_EXPERIMENTAL_RADIO
+    pthread_mutex_lock(&g_start_lock);
+    g_radio_selected=g_radio_cancel=g_radio_pending=0;
+#endif
+    g_busy=0;
+#ifdef CICAA_EXPERIMENTAL_RADIO
+    pthread_mutex_unlock(&g_start_lock);
+#endif
+}
 
 static double now_s(void)
 {
@@ -61,6 +95,12 @@ int cicaa_entropy(void *d, unsigned char *o, size_t n, size_t *olen)
     ssize_t r;
     (void)d;
     *olen = 0;
+#ifdef CICAA_EXPERIMENTAL_RADIO
+    /* Separate injected strong source for wireless TLS; never reuse WPA2
+     * seed bytes or fall back to the existing wired jitter source. */
+    if(g_radio_selected)
+        return aa_radio_runtime_entropy(&g_radio,o,n,olen)?-0x003C:0;
+#endif
     fd = open("/dev/urandom", O_RDONLY);
     if (fd < 0) fd = open("/dev/random", O_RDONLY);
     /* The CIC has no random device: timing jitter, chained through a RAM-only seed. */
@@ -99,7 +139,11 @@ static void *worker(void *arg)
     size_t cn = 0, kn = 0;
     char sum[160];
     int stage;
+#ifdef CICAA_EXPERIMENTAL_RADIO
+    struct radio_request *radio=arg;
+#else
     (void)arg;
+#endif
     g_t0 = now_s();
     g_logon = access(AAP_LOGS_ON, F_OK) == 0;
     if (g_logon) mkdir(AAP_LOGDIR, 0755);
@@ -110,10 +154,32 @@ static void *worker(void *arg)
         free(crt); free(key);
         snprintf(g_result, sizeof g_result, "hu.crt/hu.key missing (put AAHU.CRT/AAHU.KEY on the USB stick and reinstall)");
         st("AA certificate missing");
-        g_busy = 0;
+#ifdef CICAA_EXPERIMENTAL_RADIO
+        if(radio){close(radio->control);close(radio->projection);close(radio->entropy);free(radio);}
+#endif
+        worker_done();
         return 0;
     }
     pki.crt = crt; pki.crt_len = cn; pki.key = key; pki.key_len = kn; pki.origin = "hu.crt/hu.key";
+#ifdef CICAA_EXPERIMENTAL_RADIO
+    if(radio){
+        enum aa_wl_error err=AA_WL_CONFIG;
+        st("Waiting for wireless Android Auto...");
+        if(aa_radio_runtime_open(&g_radio,radio->control,radio->projection,radio->entropy,
+                                 120000,radio_guard,0,&t,&err)){
+            snprintf(g_result,sizeof g_result,"Wireless bootstrap failed (%d)",(int)err);
+            st("Wireless connection failed");
+        }else{
+            radio_pending_done();
+            stage=aa_session(&t,&pki,lg,st,sum,sizeof sum);
+            snprintf(g_result,sizeof g_result,"stage %d/7: %s",stage,sum);
+            st(stage>=7?"Session ended":"Session ended with error");
+        }
+        aa_radio_runtime_close(&g_radio);
+        free(radio);
+    }else
+#endif
+    {
     st("Waiting for phone on USB...");
     /* 30 s instead of 120 s: a Connect without phone used to stay armed for two minutes
        and then connected by surprise when the phone was plugged in later. */
@@ -126,30 +192,84 @@ static void *worker(void *arg)
         st(stage >= 7 ? "Session ended" : "Session ended with error");
     }
     aa_usb_close();
+    }
     free(crt); free(key);
     lg("RESULT %s", g_result);
-    g_busy = 0;
+    worker_done();
     return 0;
 }
 
-int cicaa_start(void)
+static int start_worker(void *arg)
 {
     pthread_attr_t a;
     pthread_t t;
-    if (g_busy) return 1;
+    int attr_ok,rc;
+#ifdef CICAA_EXPERIMENTAL_RADIO
+    pthread_mutex_lock(&g_start_lock);
+#endif
+    if (g_busy) {
+#ifdef CICAA_EXPERIMENTAL_RADIO
+        pthread_mutex_unlock(&g_start_lock);
+#endif
+        return 1;
+    }
+#ifdef CICAA_EXPERIMENTAL_RADIO
+    g_radio_selected=g_radio_pending=arg!=0;g_radio_cancel=0;
+#endif
     g_busy = 1;
     g_result[0] = 0;
     snprintf(g_status, sizeof g_status, "starting...");
-    pthread_attr_init(&a);
-    pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
-    pthread_attr_setstacksize(&a, 512 * 1024);
-    if (pthread_create(&t, &a, worker, 0) != 0) {
+    rc=pthread_attr_init(&a);
+    attr_ok=rc==0;
+    if(!rc)rc=pthread_attr_setdetachstate(&a,PTHREAD_CREATE_DETACHED);
+    if(!rc)rc=pthread_attr_setstacksize(&a,512*1024);
+    if(!rc)rc=pthread_create(&t,&a,worker,arg);
+    if(attr_ok)pthread_attr_destroy(&a);
+    if(rc) {
         g_busy = 0;
+#ifdef CICAA_EXPERIMENTAL_RADIO
+        g_radio_selected=g_radio_pending=g_radio_cancel=0;
         snprintf(g_status, sizeof g_status, "error creating thread");
+        pthread_mutex_unlock(&g_start_lock);
+#else
+        snprintf(g_status, sizeof g_status, "error creating thread");
+#endif
         return -1;
     }
+#ifdef CICAA_EXPERIMENTAL_RADIO
+    pthread_mutex_unlock(&g_start_lock);
+#endif
     return 0;
 }
+int cicaa_start(void){return start_worker(0);}
+#ifdef CICAA_EXPERIMENTAL_RADIO
+int cicaa_start_wireless_fds(int control,int projection,int entropy)
+{
+    struct radio_request *r;
+    int rc;
+    if(control<3||projection<3||entropy<3||control==projection||control==entropy||projection==entropy)return -1;
+    r=malloc(sizeof(*r));if(!r)return -1;
+    r->control=control;r->projection=projection;r->entropy=entropy;
+    rc=start_worker(r);
+    if(rc)free(r);
+    return rc;
+}
+int cicaa_cancel_wireless_pending(void)
+{
+    int rc;
+    pthread_mutex_lock(&g_start_lock);
+    rc=g_radio_selected&&g_radio_pending;
+    if(rc)g_radio_cancel=1;
+    pthread_mutex_unlock(&g_start_lock);
+    return rc;
+}
+#endif
 const char *cicaa_status(void) { return g_status; }
 const char *cicaa_result(void) { return g_result; }
-int cicaa_busy(void) { return g_busy; }
+int cicaa_busy(void) {
+#ifdef CICAA_EXPERIMENTAL_RADIO
+    int busy;pthread_mutex_lock(&g_start_lock);busy=g_busy;pthread_mutex_unlock(&g_start_lock);return busy;
+#else
+    return g_busy;
+#endif
+}

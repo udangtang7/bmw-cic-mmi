@@ -87,15 +87,15 @@ def build(a):
                 ("bridge",ROOT/"cpl/tests/test_byte_bridge.c",[C/"radio_service/cp_local_byte_io.c"],[]),
                 ("ap-profile-dhcp",ROOT/"cpl/tests/test_ap_profile_dhcp.c",[C/"net/cp_dhcpd.c"],["-DCP_DHCPD_PACKET_ONLY"]),
             ]
-            for name,test,extra,defs in cases:
-                exe=t/(name+".linux-sh4")
+            for test_name,test,extra,defs in cases:
+                exe=t/(test_name+".linux-sh4")
                 run(a.cc,"-m4","-ml","-std=gnu99","-static","-Os","-pthread",
                     "-D_POSIX_C_SOURCE=200809L","-Wall","-Wextra","-Werror",
                     *["-I"+str(x) for x in (P,A,C,C/"radio_service",C/"common")],
                     *defs,test,*extra,combined,"-o",exe)
                 output=subprocess.check_output([a.qemu,str(exe)],text=True,timeout=60)
-                print(name+": "+output.strip())
-                tests.append({"name":name,"output":output.strip(),"platform":"Linux SH4 QEMU"})
+                print(test_name+": "+output.strip())
+                tests.append({"name":test_name,"output":output.strip(),"platform":"Linux SH4 QEMU"})
         a.out.mkdir(parents=True)
         (a.out/name).write_bytes(raw)
         report={"sha256":hashlib.sha256(raw).hexdigest(),"compiler":run(a.cc,"--version").splitlines()[0],

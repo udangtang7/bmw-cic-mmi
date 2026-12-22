@@ -77,3 +77,20 @@ validated. Version negotiation, TLS 1.2 and `AUTH_COMPLETE` passed with
 `TLS-ECDHE-RSA-WITH-AES-256-GCM-SHA384`. No video/audio payloads, physical phone,
 USB/radio transport, or QNX runtime were exercised. Requires OpenSSL and patch
 in addition to the static SH4 toolchain and QEMU.
+
+### Extended encrypted session regression
+
+The same real SH4 TLS simulation now also passed encrypted service discovery,
+input and video channel open, input binding, ping, phone-requested native
+focus, HMI-requested projection return (`cicaa_project()`), and orderly
+shutdown. Transport receive calls are deliberately split into at most 37-byte
+chunks. This is a protocol-level exercise; no actual iDrive or reverse overlay
+event, physical phone, audio playback, video decoding, QNX hardware or USB
+was exercised.
+
+For the full replacement's wired ABI and dependency gate see
+[libcicaa ABI gate](libcicaa-abi-gate.md).
+
+The QEMU build output naming bug (last test name used as the DSO filename)
+was fixed. The five tests passed again and the correctly named DSO retained
+the original SHA-256 shown above.

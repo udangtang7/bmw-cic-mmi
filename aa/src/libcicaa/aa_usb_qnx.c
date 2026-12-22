@@ -13,6 +13,7 @@
 #include <sys/usbdi.h>
 #include "aa_core.h"
 #include "aa_usb.h"
+#include "aa_usb_rx.h"
 
 #define GOOGLE_VID 0x18d1
 #define AOA_PID_ACC 0x2d00
@@ -67,7 +68,11 @@ static int ctl(struct usbd_device *dev, struct usbd_pipe *p, int dir_in, int req
     _uint32 st = 0, got = 0;
     int rc;
     (void)dev;
-    if (!u || (len && !b)) return -100;
+    if (!u || (len && !b)) {
+        if (b) usbd_free(b);
+        if (u) usbd_free_urb(u);
+        return -100;
+    }
     if (!dir_in && len) memcpy(b, data, len);
     usbd_setup_vendor(u, dir_in ? URB_DIR_IN : URB_DIR_OUT, req, USB_TYPE_VENDOR | USB_RECIPIENT_DEVICE,
                       val, idx, b, len);
@@ -171,7 +176,8 @@ typedef struct { pthread_mutex_t m; pthread_cond_t c; volatile int done; } xw_t;
 static xw_t g_wout = {PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, 0};
 static xw_t g_win = {PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, 0};
 static int g_in_pending = 0;
-static unsigned g_rem_off, g_rem_len;
+static struct aa_usb_rx g_rx;
+#define AA_USB_RX_CAP 16384u
 
 static void xfer_cb(struct usbd_urb *u, struct usbd_pipe *p, void *h)
 {
@@ -203,7 +209,7 @@ static int t_send(void *ctx, const unsigned char *b, int n)
     _uint32 st = 0, got = 0;
     int rc;
     (void)ctx;
-    if (n > 16384 + 64) return -1;
+    if (!b || n <= 0 || n > 16384 + 64) return -1;
     memcpy(g_bout, b, n);
     g_wout.done = 0;
     usbd_setup_bulk(g_urb_out, URB_DIR_OUT, g_bout, n);
@@ -224,11 +230,9 @@ static int t_recv(void *ctx, unsigned char *b, int n, int timeout_ms)
     _uint32 st = 0, got = 0;
     int rc;
     (void)ctx;
-    if (g_rem_len) {   /* leftover from a previous completion larger than caller's room */
-        int k = (int)g_rem_len < n ? (int)g_rem_len : n;
-        memcpy(b, g_bin + g_rem_off, k); g_rem_off += k; g_rem_len -= k;
-        return k;
-    }
+    if (!b || n <= 0 || timeout_ms < 0) return -1;
+    if (g_rx.len) /* leftover from this session's previous URB */
+        return aa_usb_rx_take(&g_rx,g_bin,AA_USB_RX_CAP,b,n);
     if (!g_in_pending) {
         g_win.done = 0;
         usbd_setup_bulk(g_urb_in, URB_DIR_IN | URB_SHORT_XFER_OK, g_bin, 16384);
@@ -240,9 +244,8 @@ static int t_recv(void *ctx, unsigned char *b, int n, int timeout_ms)
     g_in_pending = 0;
     usbd_urb_status(g_urb_in, &st, &got);
     if ((st & USBD_URB_STATUS_MASK) != USBD_STATUS_CMP) { LG("USB bulk in st=0x%08x", (unsigned)st); return -1; }
-    if ((int)got > n) { g_rem_off = n; g_rem_len = got - n; got = n; }
-    memcpy(b, g_bin, got);
-    return (int)got;
+    if (got > AA_USB_RX_CAP) { LG("USB bulk in invalid length=%u", (unsigned)got); return -1; }
+    return aa_usb_rx_complete(&g_rx,g_bin,AA_USB_RX_CAP,(unsigned)got,b,n);
 }
 
 int aa_usb_open(aa_log_fn lg, aa_status_fn st, int wait_s, aa_transport_t *t)
@@ -255,6 +258,7 @@ int aa_usb_open(aa_log_fn lg, aa_status_fn st, int wait_s, aa_transport_t *t)
     usbd_device_instance_t in;
     int rc, s, switched = 0;
     LG = lg;
+    aa_usb_rx_reset(&g_rx);
     memset(&cp, 0, sizeof cp);
     cp.vusb = USB_VERSION; cp.vusbd = USBD_VERSION;
     cp.ident = &any; cp.funcs = &funcs; cp.connect_wait = USBD_CONNECT_WAIT;
@@ -318,4 +322,5 @@ void aa_usb_close(void)
     if (g_conn) usbd_disconnect(g_conn);
     g_conn = 0;
     g_ninst = 0;
+    aa_usb_rx_reset(&g_rx);
 }

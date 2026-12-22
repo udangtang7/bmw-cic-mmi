@@ -94,3 +94,42 @@ For the full replacement's wired ABI and dependency gate see
 The QEMU build output naming bug (last test name used as the DSO filename)
 was fixed. The five tests passed again and the correctly named DSO retained
 the original SHA-256 shown above.
+
+### Integrated wireless worker, encrypted media and USB receive regression
+
+Run the SDK-free Linux SH4 integration test using the real AA worker:
+
+```sh
+python3 tools/run_aa_sh4_tls_test.py --worker --cc sh4-linux-gnu-gcc \
+  --qemu qemu-sh4
+```
+
+With `--worker`, the test links actual `cicaa.c`, the radio launcher/runtime,
+projection, IPC, TCP stream adapter and bootstrap code, the AA/GAL protocol
+and pinned mbedTLS. A simulated provider sends credentials/bootstrap messages
+over real connected AF_UNIX sockets and passes a fresh 4096-byte host
+`/dev/urandom` seed over the separate entropy descriptor. The simulated phone
+has its own deterministic test entropy and ephemeral lab certificate. The
+wired USB entry points abort if called in this test, so the real worker must
+take the wireless path. The HMI-facing wired start must report busy during
+the wireless session. No real kernel radio/USB or radio supervisor process
+is launched by this particular test (the caller supplies connected fds).
+
+The real worker successfully reached stage **7/7** after encrypted service
+discovery, input binding, focus exit/return, video configuration and start,
+structural Annex-B SPS/PPS and timestamped IDR packets, plus system PCM audio
+setup/start/data and shutdown. It returned to idle. The captured video and PCM
+files match the fixture byte for byte. The structural video fixture is not a
+decodable movie; hardware video decoding and real audio playback are not
+tested. The host-test media profile writes temporary capture files instead of
+the native QNX shared-memory path; microphone hardware is disabled. The
+temporary test directory contains credentials and captures and is removed
+after testing. Normal build paths are unchanged.
+
+The same runner without `--worker` retains the direct in-memory regression.
+Both modes also build and run the pure-C USB RX regression on SH4. The QNX
+USB source now uses an isolated receive-buffer helper to reject oversized
+completion lengths and reset pending bytes on open and close; partial URB
+reads, invalid lengths and reconnect reset are verified in the helper. Also
+free partially allocated control transfer resources on failure. The actual
+QNX usbdi driver integration has not been compiled or run against QNX headers.

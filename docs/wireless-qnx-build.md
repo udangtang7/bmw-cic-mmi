@@ -565,3 +565,34 @@ Microphone/speech remain disabled in the experimental native backend.
 
 Build artifacts are SDK-free SH4; target libc imports audit passed.
 The 0.2.1 ZIP is a guarded experimental test, not a production release.
+
+## 0.2.1 field result and 0.2.2 compatibility HMI
+
+Field report (2026-12-23): the exact 0.1.0 HMI baseline was recognized,
+and BACKEND_DLOPEN, SOCKET_ABI, RADIO_USB_IMPORT, LOADER_RESULT and
+RADIO_PROCESS_LOADER all passed on QNX 6.3.2 SHLE. This demonstrates
+native loading and the local socket round trip, not actual wireless USB
+traffic, phone association or GAL projection. The installation completed,
+but the BMW CIC MMI menu disappeared after reboot. Cause unconfirmed:
+the new XML moved model and component ordering, and the HMI binary
+also changed. EFS_RO reported 98% used but staging/commit completed.
+
+0.2.2 reuses the exact byte-for-byte field-working 0.1.0 XML and only
+its original registered actions and model IDs. The existing Logging
+button is temporarily repurposed for pairing until the native radio
+is paired; the existing screen label shows the comparison number.
+The automatic transport selection remains internal; no new HMI
+component is added. Native autoconnect is held until explicit Auto
+button activation (first manual connection recommended). This is
+a compatibility hypothesis, not a confirmed HMI fix.
+
+The 0.2.1 native binaries and private seed are reused without
+modification. Direct repair of the failed 0.2.1 demands an exact verified
+0.1.0 backup in CICMMI21/BACKUP; recovery then returns to 0.1.0, not
+the broken HMI. Otherwise first use the previous rollback. A narrow
+HMI_CREATE_ENTER / HMI_APP_ALLOCATED / HMI_HANDLERS_READY /
+HMI_INIT_DONE / HMI_PAGE_FOCUS trace can be exported through LOGS,
+even with regular logging off. Missing trace does not prove no loader
+entry (the trace target may be unwritable). Eleven installer host
+filesystem simulations pass, including the direct repair and refused
+repair when the previous known-good backup is absent.

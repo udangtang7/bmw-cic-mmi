@@ -157,7 +157,7 @@ def build(args):
         work = Path(workdir)
         obj = work / "AAPlugin.o"
         version = run(cc, "--version").splitlines()[0]
-        run(cc, *FLAGS, *(["-DAAP_ALPHA_FORCE_HU=1"] if args.alpha_hungarian else []), *(["-DAAP_EXPERIMENTAL_AUTO_TRANSPORT=1"] if args.auto_transport else []), "-I" + str(ROOT / "src/plugin"),
+        run(cc, *FLAGS, *(["-DAAP_ALPHA_FORCE_HU=1"] if args.alpha_hungarian else []), *(["-DAAP_EXPERIMENTAL_AUTO_TRANSPORT=1"] if args.auto_transport else []), *(["-DAAP_COMPAT_HMI=1"] if args.compat_hmi else []), "-I" + str(ROOT / "src/plugin"),
             "-I" + str(ROOT / "src/common"), "-c", ROOT / "src/plugin/AAPlugin.cpp", "-o", obj)
         und = imports(nm, obj)
         check_imports(und, allowed)
@@ -202,14 +202,16 @@ def main():
     parser.add_argument("--reference", type=Path, help="Existing AAPlugin.so for static ABI comparison")
     parser.add_argument("--alpha-hungarian", action="store_true", help="Force Hungarian text for the isolated HMI alpha build")
     parser.add_argument("--auto-transport", action="store_true", help="Build isolated experimental transport selector and XML")
+    parser.add_argument("--compat-hmi", action="store_true", help="Reuse exact field-tested 0.1.0 XML and existing menu IDs")
     parser.add_argument("--out", type=Path, default=ROOT / "out/sdk-free-experimental")
     parser.add_argument("--experimental", action="store_true", required=True,
                         help="Acknowledge this is not a deployable plugin")
     args = parser.parse_args()
     args.cxx = args.cxx or args.prefix + "g++"
+    if args.compat_hmi and not args.auto_transport: parser.error("--compat-hmi requires --auto-transport")
     try:
         build(args)
-        if args.auto_transport:
+        if args.auto_transport and not args.compat_hmi:
             xml=ET.parse(ROOT/"src/plugin/AAPlugin.xml")
             root=xml.getroot().find("pluginApp")
             root.set("text","BMW CIC MMI")

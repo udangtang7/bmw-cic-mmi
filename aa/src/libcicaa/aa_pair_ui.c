@@ -19,6 +19,14 @@
 #endif
 static int fd=-1,state=PAIR_IDLE,used;
 static pid_t child=-1;
+#ifdef CIC_SINGLE_DONGLE
+/* Called by the same HMI thread as pair_begin/poll/cancel. */
+static int pair_reap_uncertain;
+int aa_pair_switch_idle(void)
+{
+    return pair_reap_uncertain ? -1 : child <= 0;
+}
+#endif
 static char frame[PAIR_FRAME];
 static struct aa_tcp tcp;
 static aa_transport_t stream;
@@ -50,6 +58,9 @@ int cicaa_pair_begin(void)
 {
     char *args[]={AAP_DIR "/radio/cic_radio_pair_ui","--hmi",AAP_DIR "/radio/owner.lock",AAP_DIR "/radio/firmware",AAP_DIR "/radio/bonds","BMW-CIC-MMI",NULL};
     int p[2];int64_t now=ms();
+#ifdef CIC_SINGLE_DONGLE
+    if(pair_reap_uncertain)return -1;
+#endif
     if(child>0||now<0||!secure(args[0])||access(AAP_DIR "/radio/backend21.on",F_OK)||!access(AAP_DIR "/radio/ready.on",F_OK))return -1;
     if(fcntl(0,F_GETFD)<0||fcntl(1,F_GETFD)<0||fcntl(2,F_GETFD)<0)return -1;
     if(socketpair(AF_UNIX,SOCK_STREAM,0,p))return -1;
@@ -77,7 +88,12 @@ int cicaa_pair_poll(char code[7])
     if(p==child){
         int ok=state==PAIR_APPROVED&&WIFEXITED(st)&&WEXITSTATUS(st)==0;
         drop();child=-1;state=ok?PAIR_DONE:PAIR_FAILED;
-    }else if(p<0&&errno!=EINTR){drop();child=-1;state=PAIR_FAILED;}
+    }else if(p<0&&errno!=EINTR){
+#ifdef CIC_SINGLE_DONGLE
+        pair_reap_uncertain=1;
+#endif
+        drop();child=-1;state=PAIR_FAILED;
+    }
     if(code&&state==PAIR_CODE)memcpy(code,frame+1,6);
     return state;
 }

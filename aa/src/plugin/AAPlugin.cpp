@@ -67,6 +67,13 @@ private:
 }
 
 #include "aap_paths.h"
+#ifdef CIC_SINGLE_DONGLE
+#ifndef AAP_EXPERIMENTAL_AUTO_TRANSPORT
+#error CIC_SINGLE_DONGLE requires the wireless AA transport
+#endif
+#include "../../../shared/cic_switch.h"
+#include "../libcicaa/aa_connection_policy.h"
+#endif
 #ifndef AAP_ALPHA_FORCE_HU
 #define AAP_ALPHA_FORCE_HU 0
 #endif
@@ -241,11 +248,23 @@ static void ui(bmw::PluginApp* a, unsigned m, const char* v) {
     b[n] = 0;
     UiGuard g; a->updateModel(m, b);
 }
+#ifdef CIC_SINGLE_DONGLE
+/* Only the HMI thread touches the ticket. The poll worker is joinable so a
+ * stopped backend cannot grant CarPlay the radio before AA teardown. */
+static struct cic_switch_ticket g_switch_ticket = CIC_SWITCH_TICKET_INIT;
+static int g_switch_poll_tid, g_switch_joinable, g_switch_fault;
+static volatile int g_switch_shutdown, g_switch_watch, g_switch_mic;
+static int g_switch_closing;
+static int (*g_switch_idle)();
+static int g_switch_dsp_uncertain;  /* poll worker writes, HMI reads after join */
+static void switch_drain(bmw::PluginApp* app);
+#else
 static int spawn(void* (*fn)(void*)) {
     int tid = 0; int rc = pthread_create(&tid, 0, fn, 0);
     if (rc == 0) pthread_detach(tid);
     return rc;
 }
+#endif
 static const char* snap(const char* src, char* buf, unsigned int cap) {
     unsigned int i = 0;
     if (src) for (; i + 1 < cap && src[i]; ++i) buf[i] = src[i];
@@ -266,7 +285,18 @@ static fn_int g_aa_start = 0, g_aa_busy = 0, g_aa_proj = 0;
 #ifdef AAP_EXPERIMENTAL_AUTO_TRANSPORT
 typedef int (*fn_auto_start)(const char*const*,int);
 static fn_auto_start g_aa_start_auto=0;
+#ifdef CIC_SINGLE_DONGLE
+/* A failed pairing load must not erase the backend already being watched.
+ * Requiring the same symbol also rejects an unexpected second library. */
+static bool switch_bind(void* h) {
+    fn_int idle=h?(fn_int)dlsym(h,"cicaa_switch_idle"):0;
+    if (!idle || (g_switch_idle && g_switch_idle!=idle))return false;
+    g_switch_idle=idle;
+    return true;
+}
+#else
 static fn_int g_aa_handoff_pending=0;
+#endif
 static bool g_native_backend=false;
 #ifdef AAP_COMPAT_HMI
 static void hmi_checkpoint(const char* line,int reset=0) {
@@ -287,17 +317,25 @@ static void pair_abort() {
     if(g_pair_active&&g_pair_cancel){g_pair_cancel();g_pair_state=5;}
 }
 static int transport_mode() {
+#ifdef CIC_SINGLE_DONGLE
+    return AA_MODE_WIRELESS;
+#else
     // Separate mode markers: contradictory settings fail back to wired.
     int usb=file_exists(AAP_DIR "/radio/usb.only");
     int radio=file_exists(AAP_DIR "/radio/wireless.only");
     return usb?1:radio?2:0;
+#endif
 }
 static bool transport_ready() {
     // Explicit lab enable: never activate the unverified radio on a stock alpha.
     return file_exists(AAP_DIR "/radio/backend21.on") && file_exists(AAP_DIR "/radio/ready.on");
 }
 static int start_selected() {
+#ifdef CIC_SINGLE_DONGLE
+    if(!g_native_backend||!transport_ready()||!cic_switch_held(&g_switch_ticket))return -1;
+#else
     if(!g_native_backend||!transport_ready()||transport_mode()==1)return g_aa_start();
+#endif
     if(!g_aa_start_auto)return -1;
     static const char* const args[11]={
         AAP_DIR "/radio/cic_radio_supervisor27", AAP_DIR "/radio/cic_radio_provider27",
@@ -307,6 +345,7 @@ static int start_selected() {
     return g_aa_start_auto(args,transport_mode());
 }
 #endif
+#ifndef CIC_SINGLE_DONGLE
 static int autoconnect_enabled() {
 #ifdef AAP_EXPERIMENTAL_AUTO_TRANSPORT
     // Automatic connection is the default only in the explicitly enabled lab profile.
@@ -314,6 +353,7 @@ static int autoconnect_enabled() {
 #endif
     return file_exists(AAP_AUTO_ON);
 }
+#endif
 static fn_int g_aa_cancel_pending = 0; /* optional experimental wireless bootstrap */
 static fn_str g_aa_status = 0, g_aa_result = 0;
 static fn_input g_aa_input = 0;
@@ -771,6 +811,9 @@ static int live_prepare(bmw::PluginApp* app) {
     int status = 0; int r = waitpid(g_dsp_pid, &status, WNOHANG);
     int error = r < 0 ? errno : 0;
     if (r == 0) return 1;
+#ifdef CIC_SINGLE_DONGLE
+    if (r < 0 && error == ECHILD) g_switch_fault = 1;
+#endif
     if (r < 0 && error != ECHILD) { if (error != EINTR) g_iba.failed = 1; return 0; }
     g_dsp_pid = 0; g_iba.failed = 1; iba_ui(app, "cicaalive ended before showing video"); return 0;
 }
@@ -779,6 +822,9 @@ static int live_reap() {
     int f = open(AAP_STOP, O_WRONLY | O_CREAT | O_TRUNC, 0644); if (f >= 0) close(f);
     int st = 0; int r = waitpid(g_dsp_pid, &st, WNOHANG);
     int error = r < 0 ? errno : 0;
+#ifdef CIC_SINGLE_DONGLE
+    if (r < 0 && error == ECHILD) g_switch_fault = 1;
+#endif
     if (r < 0 && error != ECHILD) return 0;
     if (r == g_dsp_pid || r < 0) { g_dsp_pid = 0; alog_val("cicaalive exit status", st); return 1; }
     return 0;
@@ -1049,6 +1095,9 @@ static void aux_cb(void* epoch, int, void* runnable) {
             if (g_app && autoconnect_ready()) { alog("autoconnect"); onConnect(g_app, *reinterpret_cast<const bmw::Parcel*>(g_aux_parcel)); }
         }
         speech_apply();
+#ifdef CIC_SINGLE_DONGLE
+        switch_drain(g_app);
+#endif
     }
     pthread_mutex_lock(g_aux_mtx); g_aux_pending = 0; pthread_mutex_unlock(g_aux_mtx);
 }
@@ -1070,6 +1119,9 @@ static int aux_queue() {
  * previous video is still closing or libcicaa is missing (onConnect would only rewrite the
  * status line every 2 s), not after Disconnect, and only when enabled in the menu. */
 static int autoconnect_ready() {
+#ifdef CIC_SINGLE_DONGLE
+    return 0;   /* never reclaim the dongle after a manual switch */
+#else
     int retry=autoconnect_enabled();
 #ifdef AAP_COMPAT_HMI
     if(file_exists(AAP_DIR "/radio/backend21.on")&&!file_exists(AAP_DIR "/radio/hmi22.auto"))return 0;
@@ -1087,6 +1139,7 @@ static int autoconnect_ready() {
            && !g_iba.pending() && !g_iba_restore_failed && !g_iba_suspended
 #endif
            ;
+#endif
 }
 static volatile int g_ptt_state = 0;
 static volatile int g_aux_stop = 0;
@@ -1098,11 +1151,23 @@ static void* aux_thread(void*) {
         nanosleep(&t, 0);
         if (g_aux_stop) break;
         int d = g_live_disp;
-        if (d != disp) { disp = d; g_ptt_state = 0; if (g_aa_mic_hold) g_aa_mic_hold(d); }
+        if (d != disp) {
+#ifdef CIC_SINGLE_DONGLE
+            if(d)g_switch_mic=1;
+#endif
+            disp = d; g_ptt_state = 0; if (g_aa_mic_hold) g_aa_mic_hold(d);
+#ifdef CIC_SINGLE_DONGLE
+            if(!d)g_switch_mic=0;
+#endif
+        }
         int want = d && g_aa_speech_want && g_aa_speech_want();
         if (want != g_speech_have) aux_queue();
 #ifdef AAP_EXPERIMENTAL_AUTO_TRANSPORT
         if(g_pair_active)aux_queue();
+#ifdef CIC_SINGLE_DONGLE
+        /* Teardown can outlive the session and the last speech callback. */
+        if(g_switch_watch && !g_pair_active && !g_aa_polling && !d)aux_queue();
+#endif
 #endif
         long now = mono_ms();
         if (now - start >= 10000 && now - last_try >= 2000 && autoconnect_ready()) {
@@ -1176,6 +1241,9 @@ struct NativeBackend {
         int st = 0; int r = waitpid(g_dsp_pid, &st, WNOHANG); int error = r < 0 ? errno : 0;
         if (r == 0) return 0;
         if (r < 0 && error != ECHILD) return 0;
+#ifdef CIC_SINGLE_DONGLE
+        if (r < 0) g_switch_fault = 1;
+#endif
         g_dsp_pid = 0; alog_val("cicaalive exit", st);
         return r < 0 || st != 0 ? 2 : 1;
     }
@@ -1260,12 +1328,78 @@ static void auto_runtime_shutdown() {
     if (tid && tid != pthread_self()) pthread_join(tid, 0);
 }
 
+#ifdef CIC_SINGLE_DONGLE
+/* Reserve from an existing iDrive button, never from the poll/aux worker.
+ * Pairing and projection share this lease. Only a confirmed idle HMI and
+ * radio may release it. The supervisor/provider still own their byte locks. */
+static bool switch_begin(bmw::PluginApp* app, unsigned model) {
+    if (pthread_self()!=g_hmi_tid || g_switch_shutdown || !g_iba_marshal_ok ||
+        !g_aux_mtx_ok || !g_aux_tid_ok || !g_iba_queue_ready || auto_is_shutdown()) {
+        ui(app, model, "Wireless AA unavailable on this HMI"); return false;
+    }
+    if (g_switch_fault) { ui(app, model, "AA cleanup unconfirmed. Restart CIC"); return false; }
+    if (cic_switch_held(&g_switch_ticket) || g_aa_polling || g_pair_active ||
+        auto_busy_control() || auto_pending() || g_auto_player.phase!=AUTO_IDLE ||
+        NativeBackend(app).busy() || g_live_disp || g_speech_have || g_switch_mic) {
+        ui(app, model, "AA is closing. Please wait"); return false;
+    }
+    int rc=cic_switch_acquire(&g_switch_ticket,CIC_SWITCH_AA);
+    if (rc) {
+        ui(app, model, rc==CIC_SWITCH_BUSY ? "Dongle busy. Disconnect CarPlay first" : "Cannot reserve wireless dongle");
+        return false;
+    }
+    g_switch_closing=0;
+    g_switch_watch=1;
+    return true;
+}
+static void switch_fault(bmw::PluginApp* app) {
+    g_switch_fault=1;
+    g_switch_watch=0;  /* keep the ticket, no retry after uncertain cleanup */
+    ui(app,MODEL_STATUS,"AA cleanup unconfirmed. Restart CIC");
+}
+static void switch_drain(bmw::PluginApp* app) {
+    if (!g_switch_watch || !app || g_pair_active || g_aa_polling || g_switch_shutdown) return;
+    if (g_switch_joinable) {
+        g_switch_joinable=0;
+        if (pthread_join(g_switch_poll_tid,0)) { switch_fault(app); return; }
+    }
+    int idle=g_switch_idle ? g_switch_idle() : 1; /* no backend on setup failure */
+    if ((idle!=0 && idle!=1) || g_switch_fault || g_switch_dsp_uncertain ||
+        g_iba_restore_failed || g_iba_suspended) { switch_fault(app); return; }
+    if (!idle || auto_busy_control() || auto_pending() || g_speech_have || g_switch_mic) return;
+    if (g_auto_player.phase!=AUTO_IDLE || NativeBackend(app).busy() || g_live_disp || g_menu_hidden) {
+        if (g_switch_closing!=2) ui(app, MODEL_STATUS, "AA still closing. Press Disconnect to retry");
+        g_switch_closing=2;
+        return;
+    }
+    if (cic_switch_release(&g_switch_ticket)) { switch_fault(app); return; }
+    g_switch_watch=0;
+    if (g_switch_closing) ui(app,MODEL_STATUS,"AA disconnected. Dongle available");
+    g_switch_closing=0;
+}
+static void switch_cancel() {
+    if (g_aa_busy && g_aa_busy() && (!g_aa_cancel_pending || !g_aa_cancel_pending()) && g_aa_input)
+        g_aa_input(CICAA_IN_BYEBYE,0,0);
+}
+#endif
+
 /* ======================= AA session ======================= */
 /* Patched DSP image linked once per boot (RAM link; a CIC reboot restores stock). */
 static int dsp_patch_ensure() {
     int pid = spawnl(P_NOWAIT, AAP_DSPLOAD, AAP_DSPLOAD, "linked", AAP_DSP_IMG, (char*)0);
     int st = -1;
+#ifdef CIC_SINGLE_DONGLE
+    if (pid>0) {
+        for (int i=0; i<40; ++i) {
+            if (waitpid(pid,&st,WNOHANG)==pid) break;
+            if (g_switch_shutdown || i==39) { g_switch_dsp_uncertain=1; return 0; }
+            struct timespec t={0,50000000}; nanosleep(&t,0);
+        }
+    }
+    if (g_switch_shutdown) return 0;
+#else
     if (pid > 0) { for (int i = 0; i < 40 && waitpid(pid, &st, WNOHANG) != pid; ++i) { struct timespec t = {0, 50000000}; nanosleep(&t, 0); } }
+#endif
     if (pid > 0 && st == 0) { alog("DSP patch already linked"); return 1; }
     if (!file_exists(AAP_DSP_IMG)) { alog("DSP image missing (reinstall)"); return 0; }
     pid = spawnl(P_NOWAIT, AAP_DSPLOAD, AAP_DSPLOAD, "on", AAP_DSP_IMG, (char*)0);
@@ -1273,6 +1407,9 @@ static int dsp_patch_ensure() {
     st = -1;
     for (int i = 0; i < 80; ++i) {               /* <= 20 s */
         if (waitpid(pid, &st, WNOHANG) == pid) break;
+#ifdef CIC_SINGLE_DONGLE
+        if (g_switch_shutdown || i == 79) { g_switch_dsp_uncertain = 1; return 0; }
+#endif
         struct timespec t = {0, 250000000}; nanosleep(&t, 0);
     }
     alog_val("DSP patch status", st);
@@ -1315,9 +1452,18 @@ static void* aa_poll_thread(void*) {
     unsigned seen_retry = g_resume_serial;
     keymap_load();
     alog("=== AA session ===");
-    if (!dsp_patch_ensure()) { ui(app, MODEL_STATUS, "Could not load the patched DSP (reinstall)"); }
+    if (!dsp_patch_ensure()) {
+#ifdef CIC_SINGLE_DONGLE
+        if (g_switch_shutdown)return 0;
+        switch_cancel();
+#endif
+        ui(app, MODEL_STATUS, "Could not load the patched DSP (reinstall)");
+    }
     while (app) {
         sleep(1);
+#ifdef CIC_SINGLE_DONGLE
+        if(g_switch_shutdown)return 0;
+#endif
         status_show(app, snap(g_aa_status(), st, sizeof st));
         if (!g_aa_busy()) break;
         int proj = g_aa_proj ? g_aa_proj() : 1;
@@ -1353,6 +1499,17 @@ static bool onConnect(void* obj, const bmw::Parcel&) {
 #ifdef AAP_EXPERIMENTAL_AUTO_TRANSPORT
     if(g_pair_active){pair_refresh(app);if(g_pair_active)return true;}
 #endif
+#ifdef CIC_SINGLE_DONGLE
+    if (pthread_self()!=g_hmi_tid) return true;
+    if (g_aa_polling) {
+        if (g_switch_closing || !cic_switch_held(&g_switch_ticket)) {
+            ui(app,MODEL_STATUS,"AA is closing. Please wait"); return true;
+        }
+    } else {
+        if (!transport_ready()) { ui(app,MODEL_STATUS,"Wireless AA unavailable. Pair phone first"); return true; }
+        if (!switch_begin(app,MODEL_STATUS)) return true;
+    }
+#endif
     g_user_off = 0;
     language_activate(app);
     status_line(app);
@@ -1375,7 +1532,9 @@ static bool onConnect(void* obj, const bmw::Parcel&) {
         return true;
     }
     if (!g_aa_start) {
+#ifndef CIC_SINGLE_DONGLE
         if (!file_exists(AAP_LIB)) { ui(app, MODEL_STATUS, "libcicaa.so missing (install)"); return true; }
+#endif
         void* h = 0;
 #ifdef AAP_EXPERIMENTAL_AUTO_TRANSPORT
         g_native_backend=false;
@@ -1384,14 +1543,18 @@ static bool onConnect(void* obj, const bmw::Parcel&) {
             if(h)g_native_backend=true;
         }
 #endif
+#ifndef CIC_SINGLE_DONGLE
         if(!h)h=dlopen(AAP_LIB, 2 /* RTLD_NOW */);
+#endif
         if (!h) { ui(app, MODEL_STATUS, "Could not load libcicaa.so"); return true; }
         g_aa_start = (fn_int)dlsym(h, "cicaa_start");
         g_aa_busy = (fn_int)dlsym(h, "cicaa_busy");
         g_aa_cancel_pending = (fn_int)dlsym(h, "cicaa_cancel_wireless_pending");
 #ifdef AAP_EXPERIMENTAL_AUTO_TRANSPORT
         g_aa_start_auto=(fn_auto_start)dlsym(h,"cicaa_start_auto");
+#ifndef CIC_SINGLE_DONGLE
         g_aa_handoff_pending=(fn_int)dlsym(h,"cicaa_auto_handoff_pending");
+#endif
 #endif
         g_aa_status = (fn_str)dlsym(h, "cicaa_status");
         g_aa_result = (fn_str)dlsym(h, "cicaa_result");
@@ -1400,8 +1563,16 @@ static bool onConnect(void* obj, const bmw::Parcel&) {
         g_aa_project = (fn_void)dlsym(h, "cicaa_project");
         g_aa_mic_hold = (fn_vint)dlsym(h, "cicaa_mic_hold");          /* optional: microphone */
         g_aa_speech_want = (fn_int)dlsym(h, "cicaa_speech_want");
+#ifdef CIC_SINGLE_DONGLE
+        if (!switch_bind(h) || !g_aa_start_auto || !g_aa_cancel_pending || !g_aa_input) {
+            g_aa_start=0; ui(app,MODEL_STATUS,"Wireless AA switch backend required"); return true;
+        }
+#endif
         if (!(g_aa_start && g_aa_busy && g_aa_status && g_aa_result)) { g_aa_start = 0; ui(app, MODEL_STATUS, "libcicaa.so incompatible"); return true; }
     }
+#ifdef CIC_SINGLE_DONGLE
+    if (!g_switch_idle || g_switch_idle()!=1) { ui(app,MODEL_STATUS,"Wireless AA is not idle"); return true; }
+#endif
     if (g_logs) mkdir(AAP_LOGDIR, 0755);
 #ifdef AAP_EXPERIMENTAL_AUTO_TRANSPORT
     int rc = start_selected();
@@ -1410,11 +1581,20 @@ static bool onConnect(void* obj, const bmw::Parcel&) {
 #endif
     if (rc != 0) { ui(app, MODEL_STATUS, rc == 1 ? "Already running" : "Error starting AA"); return true; }
     g_resume.begin(); g_live_user = 1; g_aa_polling = 1;
+#ifdef CIC_SINGLE_DONGLE
+    if (pthread_create(&g_switch_poll_tid,0,&aa_poll_thread,0)) {
+        switch_cancel(); g_resume.cancel(); g_user_off=1; g_live_user=0; g_aa_polling=0;
+        ui(app,MODEL_STATUS,"Error creating AA thread"); return true;
+    }
+    g_switch_joinable=1;
+    ui(app,MODEL_STATUS,"Starting wireless Android Auto...");
+#else
     if (spawn(&aa_poll_thread) != 0) { if (g_aa_cancel_pending) g_aa_cancel_pending(); g_resume.cancel(); g_live_user = 0; g_aa_polling = 0; ui(app, MODEL_STATUS, "Error creating thread"); return true; }
 #ifdef AAP_EXPERIMENTAL_AUTO_TRANSPORT
     ui(app, MODEL_STATUS, transport_ready()&&transport_mode()!=1?"Starting automatic connection...":"Connect the phone via USB...");
 #else
     ui(app, MODEL_STATUS, "Connect the phone via USB...");
+#endif
 #endif
     return true;
 }
@@ -1426,7 +1606,11 @@ static void status_line(bmw::PluginApp* app) {
     g_lang = aap_lang_select(g_lang_raw, file_exists(AAP_LANG_HU_ON) || AAP_ALPHA_FORCE_HU);
     static const char* const kMode[MODE_COUNT] = {"Normal", "Centred", "Left", "Right", "Stretched", "Full screen"};
     g_iba_keep_audio = file_exists(AAP_AAUDIO_ON);
+#ifdef CIC_SINGLE_DONGLE
+    static const char* const kBtnText[] = {"Connect", "Disconnect", "Zoom Mode", "Switch Audio", "Logging", "Manual only"};
+#else
     static const char* const kBtnText[] = {"Connect", "Disconnect", "Zoom Mode", "Switch Audio", "Logging", "Autoconnect"};
+#endif
     for (unsigned i = 0; i < sizeof kBtnText / sizeof kBtnText[0]; ++i) ui(app, MODEL_BTN_FIRST + i, kBtnText[i]);
 #ifdef AAP_EXPERIMENTAL_AUTO_TRANSPORT
 #ifdef AAP_COMPAT_HMI
@@ -1442,8 +1626,12 @@ static void status_line(bmw::PluginApp* app) {
         }
     }
 #else
+#ifdef CIC_SINGLE_DONGLE
+    ui(app,MODEL_TRANSPORT,transport_ready()?"Wireless only":"Wireless AA unavailable");
+#else
     const char* mode=transport_mode()==1?"USB only":transport_mode()==2?"Wireless only":"Connection: automatic";
     ui(app,MODEL_TRANSPORT,transport_ready()?mode:"USB only (radio unavailable)");
+#endif
     ui(app,MODEL_PAIR,g_pair_state==2?"Confirm matching code":g_pair_active?"Cancel pairing":"Pair phone");
     if(!g_pair_active)ui(app,MODEL_PAIR_STATUS,transport_ready()?"Phone paired":"Pairing not active");
     else if(g_pair_state==2&&g_pair_code[0]){
@@ -1458,10 +1646,16 @@ static void status_line(bmw::PluginApp* app) {
     char b[256]; unsigned n = put_str(b, 0, tr("Screen: "));
     n = put_str(b, n, tr(kMode[screen_mode()]));
     n = put_str(b, n, tr(g_iba_keep_audio ? " | AA Audio" : " | BT Audio"));
+#ifdef CIC_SINGLE_DONGLE
+    n=put_str(b,n," | Wireless only");
+#else
     if (file_exists(AAP_AUTO_ON)) n = put_str(b, n, tr(" | Auto"));
+#endif
     if (g_logs) n = put_str(b, n, tr(" | Logs ON"));
 #ifdef AAP_COMPAT_HMI
+#ifndef CIC_SINGLE_DONGLE
     if(transport_ready()) n=put_str(b,n," | AUTO");
+#endif
 #endif
     b[n] = 0;
     ui(app, MODEL_SCREEN, b);
@@ -1485,11 +1679,21 @@ static bool onDisconnect(void*, const bmw::Parcel&) {
     pair_abort();
 #endif
     g_resume.cancel(); g_live_user = 0;
+#ifdef CIC_SINGLE_DONGLE
+    if (g_switch_watch) {
+        g_user_off=1; g_switch_closing=1;
+        switch_cancel();
+        if (!g_aa_polling && !auto_busy_control() && !auto_pending() &&
+            (NativeBackend(g_app).held() || g_auto_player.phase==AUTO_BLOCKED)) auto_request(4);
+        ui(g_app,MODEL_STATUS,"Disconnecting Android Auto...");
+    }
+#else
     if (g_aa_busy && g_aa_busy()) {
         /* Bootstrap has no GAL channel yet: never queue a ByeBye for a later session. */
         if (g_aa_cancel_pending && g_aa_cancel_pending()) alog("Wireless bootstrap cancelled");
         else if (g_aa_input) { g_aa_input(CICAA_IN_BYEBYE, 0, 0); alog("Disconnect pressed"); }
     }
+#endif
     return true;
 }
 /* The Disconnect button (not Switch Audio, which also ends the session): no autoconnect
@@ -1511,6 +1715,10 @@ static bool onZoom(void* obj, const bmw::Parcel&) {
 }
 /* Autoconnect on/off (autoconnect.on, default off). */
 static bool onAuto(void* obj, const bmw::Parcel&) {
+#ifdef CIC_SINGLE_DONGLE
+    ui(static_cast<bmw::PluginApp*>(obj),MODEL_STATUS,"Manual only. Press Connect for wireless AA");
+    return true;
+#else
 #ifdef AAP_COMPAT_HMI
     if(file_exists(AAP_DIR "/radio/backend21.on")&&!file_exists(AAP_DIR "/radio/hmi22.auto")){
         int fd=open(AAP_DIR "/radio/hmi22.auto",O_WRONLY|O_CREAT|O_TRUNC,0600);
@@ -1533,6 +1741,7 @@ static bool onAuto(void* obj, const bmw::Parcel&) {
     else { int f = open(AAP_AUTO_ON, O_WRONLY | O_CREAT | O_TRUNC, 0644); if (f >= 0) close(f); g_user_off = 0; }
     status_line(static_cast<bmw::PluginApp*>(obj));
     return true;
+#endif
 }
 #ifdef AAP_EXPERIMENTAL_AUTO_TRANSPORT
 
@@ -1582,7 +1791,15 @@ static bool onPair(void* obj,const bmw::Parcel&) {
     if(g_aa_polling||(g_aa_busy&&g_aa_busy())||auto_busy_control()||g_iba.owns_resources()||g_iba_layer||g_iba_source_changed||g_iba.pending()||g_iba_restore_failed||g_iba_suspended){
         ui(app,MODEL_PAIR_STATUS,"Disconnect Android Auto first");return true;
     }
+#ifdef CIC_SINGLE_DONGLE
+    if (!switch_begin(app,MODEL_PAIR_STATUS))return true;
+#endif
     void* h=dlopen(AAP_DIR "/radio/libcicaa.launch27.so",2);
+#ifdef CIC_SINGLE_DONGLE
+    if (!switch_bind(h) || g_switch_idle()!=1) {
+        ui(app,MODEL_PAIR_STATUS,"Wireless AA switch backend unavailable"); return true;
+    }
+#endif
     if(h){
         g_pair_begin=(int(*)())dlsym(h,"cicaa_pair_begin");
         g_pair_poll=(int(*)(char*))dlsym(h,"cicaa_pair_poll");
@@ -1595,7 +1812,12 @@ static bool onPair(void* obj,const bmw::Parcel&) {
     alog("pairing started");g_user_off=1;g_pair_state=0;g_pair_active=1;pair_refresh(app);
     return true;
 }
+#if !defined(CIC_SINGLE_DONGLE) || !defined(AAP_COMPAT_HMI)
 static bool onTransport(void* obj,const bmw::Parcel&) {
+#ifdef CIC_SINGLE_DONGLE
+    ui(static_cast<bmw::PluginApp*>(obj),MODEL_STATUS,"Wireless only. Use Connect or Disconnect");
+    return true;
+#else
     bmw::PluginApp* app=static_cast<bmw::PluginApp*>(obj);
     if(g_pair_active||!transport_ready()||g_aa_polling||auto_busy_control()||g_iba.owns_resources()||g_iba_layer||g_iba_source_changed)return true;
     int next=(transport_mode()+1)%3;
@@ -1606,7 +1828,9 @@ static bool onTransport(void* obj,const bmw::Parcel&) {
     if(next!=1&&file_exists(u))unlink(u);
     if(next!=2&&file_exists(r))unlink(r);
     status_line(app);return true;
+#endif
 }
+#endif
 #endif
 static bool onLogs(void* obj, const bmw::Parcel& parcel) {
 #ifdef AAP_COMPAT_HMI
@@ -1853,8 +2077,19 @@ static void keys_install() {
     ptt_install(self);
 }
 static void keys_restore() {
+#ifdef CIC_SINGLE_DONGLE
+    /* CP may have chained its own handlers on top of these slots. */
+    for (int k=0; k<2; ++k) {
+        KeyHook& h=g_kh[k];
+        if (h.slot && *h.slot==(unsigned long)h.hook) *h.slot=h.orig;
+        h.slot=0;
+    }
+    if (g_ptt_slot && *g_ptt_slot==(unsigned long)&ptt_hook) *g_ptt_slot=g_ptt_orig;
+    g_ptt_slot=0;
+#else
     for (int k = 0; k < 2; ++k) if (g_kh[k].slot) { *g_kh[k].slot = g_kh[k].orig; g_kh[k].slot = 0; }
     if (g_ptt_slot) { *g_ptt_slot = g_ptt_orig; g_ptt_slot = 0; }
+#endif
 }
 
 extern "C" void* aap_create(bmw::IDispatcher& dispatcher, const char* name,
@@ -1899,6 +2134,9 @@ extern "C" void* aap_create(bmw::IDispatcher& dispatcher, const char* name,
     iba_capture_pu();     /* HMI ProcUnit of the loading thread, for native calls */
     full_files(screen_mode() == MODE_FULL);          /* Full screen files match the stored mode */
     if (!g_aux_mtx_ok) g_aux_mtx_ok = pthread_mutex_init(g_aux_mtx, 0) == 0;
+#ifdef CIC_SINGLE_DONGLE
+    g_switch_shutdown=0;
+#endif
     g_aux_stop = 0;
     if (!g_aux_tid_ok) g_aux_tid_ok = pthread_create(&g_aux_tid, 0, &aux_thread, 0) == 0;   /* microphone route, autoconnect */
 #ifdef AAP_COMPAT_HMI
@@ -1912,6 +2150,16 @@ extern "C" void aap_destroy(void* app) {
     if (!app) return;
 #ifdef AAP_EXPERIMENTAL_AUTO_TRANSPORT
     pair_abort();
+#endif
+#ifdef CIC_SINGLE_DONGLE
+    /* An unload is not proof of teardown. Cancel and join our poller but
+     * never release a still-owned ticket from the destructor. */
+    g_switch_shutdown=1;
+    if (g_switch_watch) {
+        g_switch_fault=1; g_switch_watch=0;
+        g_user_off=1; g_live_user=0; switch_cancel();
+    }
+    if (g_switch_joinable) { pthread_join(g_switch_poll_tid,0); g_switch_joinable=0; }
 #endif
     keys_restore();
     if (g_aux_tid_ok) { g_aux_stop = 1; pthread_join(g_aux_tid, 0); g_aux_tid_ok = 0; }   /* no plugin code may run after unload */

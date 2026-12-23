@@ -23,6 +23,10 @@ int cicaa_start_wireless_system(const char *const args[11]);
  * Auto handoffs are requested by cable events, not by an elapsed retry timer. */
 int cicaa_start_auto(const char *const args[11],int mode);
 int cicaa_auto_handoff_pending(void);
+#ifdef CIC_SINGLE_DONGLE
+/* Called on the pairing HMI thread. 1 idle, 0 active, -1 unknown cleanup. */
+int cicaa_switch_idle(void);
+#endif
 /* Cancels only pending wireless bootstrap; returns 1 if requested.
  * Established sessions retain the existing cicaa_input(ByeBye) path. */
 int cicaa_cancel_wireless_pending(void);

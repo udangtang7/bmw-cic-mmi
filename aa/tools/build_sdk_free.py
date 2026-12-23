@@ -21,6 +21,9 @@ LIBC_PROVISIONAL = {
     "pthread_mutex_init", "pthread_self", "shm_open", "spawnl",
     "unlink", "waitpid",
 }
+# Required only by shared/cic_switch.c. As with the provisional imports
+# above, the actual in-car provider must still be audited.
+SWITCH_LIBC = {"getpid", "fcntl", "fstat64", "lstat64"}
 FLAGS = [
     "-m4", "-ml", "-Wa,--isa=sh4", "-std=gnu++98", "-fPIC", "-Os",
     "-Wall", "-ffreestanding", "-fno-builtin", "-fno-exceptions",
@@ -151,14 +154,32 @@ def build(args):
     if set(symbols) != SONAMES:
         raise ValueError("Provider list changed; review ABI before continuing")
     symbols["libc.so.2"].update(LIBC_PROVISIONAL)
+    if args.single_dongle:
+        symbols["libc.so.2"].update(SWITCH_LIBC)
     allowed = set().union(*symbols.values())
     args.out.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="cic-sh4-") as workdir:
         work = Path(workdir)
         obj = work / "AAPlugin.o"
         version = run(cc, "--version").splitlines()[0]
-        run(cc, *FLAGS, *(["-DAAP_ALPHA_FORCE_HU=1"] if args.alpha_hungarian else []), *(["-DAAP_EXPERIMENTAL_AUTO_TRANSPORT=1"] if args.auto_transport else []), *(["-DAAP_COMPAT_HMI=1"] if args.compat_hmi else []), "-I" + str(ROOT / "src/plugin"),
+        run(cc, *FLAGS,
+            *(["-DCIC_SINGLE_DONGLE"] if args.single_dongle else []),
+            *(["-DAAP_ALPHA_FORCE_HU=1"] if args.alpha_hungarian else []),
+            *(["-DAAP_EXPERIMENTAL_AUTO_TRANSPORT=1"] if args.auto_transport else []),
+            *(["-DAAP_COMPAT_HMI=1"] if args.compat_hmi else []),
+            "-I" + str(ROOT / "src/plugin"),
             "-I" + str(ROOT / "src/common"), "-c", ROOT / "src/plugin/AAPlugin.cpp", "-o", obj)
+        if args.single_dongle:
+            switch = work / "switch.o"
+            abi = ROOT.parent / "tools/radio-sh4-abi"
+            run(cc, "-x", "c", "-std=gnu99", "-m4", "-ml", "-Wa,--isa=sh4", "-fPIC",
+                "-Os", "-ffreestanding", "-fno-stack-protector", "-fvisibility=hidden",
+                "-fno-unwind-tables", "-fno-asynchronous-unwind-tables",
+                "-D__QNX__", "-nostdinc", "-I" + str(abi),
+                "-c", ROOT.parent / "shared/cic_switch.c", "-o", switch)
+            combined = work / "combined.o"
+            run(ld, "-EL", "-r", "-o", combined, obj, switch)
+            obj = combined
         und = imports(nm, obj)
         check_imports(und, allowed)
         libs = []
@@ -181,6 +202,8 @@ def build(args):
             "-z", "max-page-size=4096", "-z", "common-page-size=4096", "-z", "defs",
             "-soname", "AAPlugin.so", "-o", candidate, obj, *libs)
         report = validate_elf(candidate, readelf, nm, allowed)
+        if args.single_dongle:
+            report.update(single_dongle=True, switch_libc_imports=sorted(und & SWITCH_LIBC))
         if args.reference:
             candidate_profile = elf_profile(candidate, readelf, nm)
             reference_profile = elf_profile(args.reference, readelf, nm)
@@ -201,6 +224,7 @@ def main():
     parser.add_argument("--cxx", help="C++ cross compiler (default: PREFIXg++)")
     parser.add_argument("--reference", type=Path, help="Existing AAPlugin.so for static ABI comparison")
     parser.add_argument("--alpha-hungarian", action="store_true", help="Force Hungarian text for the isolated HMI alpha build")
+    parser.add_argument("--single-dongle", action="store_true", help="Manual handoff experiment, requires matching CarPlay and AA backend")
     parser.add_argument("--auto-transport", action="store_true", help="Build isolated experimental transport selector and XML")
     parser.add_argument("--compat-hmi", action="store_true", help="Reuse exact field-tested 0.1.0 XML and existing menu IDs")
     parser.add_argument("--out", type=Path, default=ROOT / "out/sdk-free-experimental")
@@ -208,6 +232,7 @@ def main():
                         help="Acknowledge this is not a deployable plugin")
     args = parser.parse_args()
     args.cxx = args.cxx or args.prefix + "g++"
+    if args.single_dongle and not args.auto_transport: parser.error("--single-dongle requires --auto-transport")
     if args.compat_hmi and not args.auto_transport: parser.error("--compat-hmi requires --auto-transport")
     try:
         build(args)

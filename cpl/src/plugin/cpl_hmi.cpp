@@ -10,6 +10,9 @@
  * pure C runtime dependencies (libusbdi, libm, libc only). */
 #include "cpl_messages.h"
 #include "cpl_i18n.h"
+#ifdef CIC_SINGLE_DONGLE
+#include "../../../shared/cic_switch.h"
+#endif
 #ifndef CPL_HMI_HOST_TEST
 #include "cpl_paths.h"
 #include "cpl_hmi_api.h"
@@ -327,6 +330,14 @@ static unsigned long g_lib_mtx[16];
 static int g_lib_ready = 0;
 #endif
 static volatile int g_cp_polling = 0;
+#ifdef CIC_SINGLE_DONGLE
+/* Only the HMI thread touches the ticket. The poller publishes its last
+ * cleanup result with JOB_CP_ENDED under g_auto_mtx, even with no picture. */
+static struct cic_switch_ticket g_cp_ticket = CIC_SWITCH_TICKET_INIT;
+static int g_cp_ending = 0, g_cp_uncertain = 0, g_cp_helper_error = 0;
+static int g_cp_voice_open = 0, g_cp_prompt_open = 0;
+enum { JOB_CP_ENDED = 8 };
+#endif
 static volatile int g_live_disp = 0;      /* CarPlay video on screen */
 static volatile int g_live_user = 0;      /* user wants CarPlay on screen */
 static volatile int g_focus_left = 0;     /* picture left by a focus loss (MENU, PDC...) */
@@ -656,7 +667,12 @@ static void iba_release_ack(void*, unsigned short h) {
 static void iba_release_err(void*, unsigned short h, unsigned char) {
     if (voice_result(1, h, 0) || prompt_result(1, h, 0)) return;
     if ((voice_media_displaced() || ent_taken()) && pthread_self() == g_iba_tid) {
-        if (iba_event(CPL_OP_RELEASE, h, 1)) { clog("release of the media audio refused while displaced: taken as released"); voice_media_released(); }
+        if (iba_event(CPL_OP_RELEASE, h, 1)) {
+#ifdef CIC_SINGLE_DONGLE
+            if (!ent_taken()) g_cp_uncertain = 1;
+#endif
+            clog("release of the media audio refused while displaced: taken as released"); voice_media_released();
+        }
         return;
     }
     if (iba_event(CPL_OP_RELEASE, h, 0)) clog_media("release answer, ok", 0);   /* sent again by media_unanswered */
@@ -1382,6 +1398,9 @@ static const char* rgb_tick() {
     if (st == CPL_RGBST_FAILED) { g_cp_rgb_stop(); return 0; }   /* failed after our stop: stop it too */
     if (st == CPL_RGBST_IDLE) { g_rgb_pending = 0; clog("RGB: L1 surfaces freed (DSP idle)"); return 0; }
     if ((unsigned long)(mono_ms() - g_rgb_pending_ms) > 10000UL) {
+#ifdef CIC_SINGLE_DONGLE
+        g_cp_uncertain = 1;  /* a timeout leaves DSP surfaces allocated */
+#endif
         g_rgb_pending = 0;
         clog("RGB: DSP still busy 10 s after the stop: L1 surfaces kept (the next start reuses them)");
     }
@@ -1677,6 +1696,9 @@ static int voice_media_displaced() { return g_v.media_displaced; }
 /* The player's own 0x80 release went through: nothing of it is left to bring back. */
 static void voice_media_released() { g_v.media_displaced = 0; g_v.media_tries = 0; g_voice_note = ""; }
 static void voice_granted() {
+#ifdef CIC_SINGLE_DONGLE
+    g_cp_voice_open = 1;
+#endif
     g_v.st = V_ON; g_v.tries = 0; g_v.media_tries = 0; g_v.media_retry_at = 0; g_voice_note = "";
     if (media_held()) g_v.media_displaced = 1;
     g_cp_voice_conn(1);
@@ -1710,6 +1732,9 @@ static int voice_result(int release, unsigned h, int ok) {
     if (!voice_in_flight() || h != g_v.handle || release != (g_v.st == V_REL)) return 0;
     if (pthread_self() != g_iba_tid) { g_iba_suspended = 1; return 1; }
     long now = mono_ms();
+#ifdef CIC_SINGLE_DONGLE
+    if (release && ok) g_cp_voice_open = 0;
+#endif
     if (g_v.st == V_REQ) { if (ok) voice_granted(); else voice_refused(now); }
     else if (g_v.st == V_REL) { g_v.st = V_IDLE; clog_val("voice: 0x31 released, ok", ok); }
     else if (ok) {
@@ -1819,6 +1844,9 @@ static int prompt_issue(int st, long now) {
     return 1;
 }
 static void prompt_granted() {
+#ifdef CIC_SINGLE_DONGLE
+    g_cp_prompt_open = 1;
+#endif
     g_p.st = P_ON; g_p.tries = 0;
     g_cp_prompt_conn(1);
     clog("prompts: 0x58 granted (FABNavi, the CIC mixes it over the music)");
@@ -1832,6 +1860,9 @@ static void prompt_refused(long now) {
 static int prompt_result(int release, unsigned h, int ok) {
     if (!prompt_in_flight() || h != g_p.handle || release != (g_p.st == P_REL)) return 0;
     if (pthread_self() != g_iba_tid) { g_iba_suspended = 1; return 1; }
+#ifdef CIC_SINGLE_DONGLE
+    if (release && ok) g_cp_prompt_open = 0;
+#endif
     if (g_p.st == P_REQ) { if (ok) prompt_granted(); else prompt_refused(mono_ms()); }
     else { g_p.st = P_IDLE; clog_val("prompts: 0x58 released, ok", ok); }
     return 1;
@@ -2009,6 +2040,9 @@ static void media_unanswered(long now) {
         return;
     }
     clog_media("release given up (the CIC does not confirm it); listed", media_listed());
+#ifdef CIC_SINGLE_DONGLE
+    g_cp_uncertain = 1;
+#endif
     g_iba.release_drop(); voice_media_released();
 }
 /* Something of the last display is still held. Why Connect is refused then: the log line and the status text. */
@@ -2112,11 +2146,52 @@ static void handle_phone_request_ui(void* app, NativeBackend& b, long now) {
         cam_event(app, EVENT_MAIN);
     }
 }
+#ifdef CIC_SINGLE_DONGLE
+/* A hidden picture, a sent stop, or an expired release timer is not a
+ * handoff. Keep the ticket on ambiguous cleanup, including plugin teardown. */
+static void cp_finish_handoff(void* app) {
+    if (!g_cp_ending || g_cp_polling || pthread_self() != g_hmi_tid ||
+        !cic_switch_held(&g_cp_ticket) || !g_cp_busy || g_cp_busy()) return;
+    if (close_left() || g_route_on || g_rgb_active || g_rgb_pending ||
+        g_v.st != V_IDLE || g_p.st != P_IDLE || g_v.begin_wait) return;
+    pthread_mutex_lock(g_auto_mtx);
+    int pending = g_auto_command || g_hmi_jobs || g_auto_need_tick || g_auto_abort || g_auto_shutdown;
+    pthread_mutex_unlock(g_auto_mtx);
+    if (pending) return;
+    g_cp_ending = 0;  /* a failed/ambiguous release is never retried blindly */
+    if (g_cp_helper_error || g_cp_uncertain || g_cp_voice_open || g_cp_prompt_open ||
+        g_live_disp || g_disp_hidden || g_menu_hidden || g_rgb_shown || g_iba_suspended ||
+        g_ent_stray || g_auto_player.phase != AUTO_IDLE) {
+        clog("switch: CarPlay cleanup unconfirmed, keeping the dongle");
+        ui(app, MODEL_STATUS, "CarPlay cleanup unconfirmed. Switch locked.");
+        return;
+    }
+    int rc = cic_switch_release(&g_cp_ticket);
+    clog_val("switch: CarPlay release", rc);
+    if (rc) ui(app, MODEL_STATUS, "CarPlay release failed. Switch locked.");
+    else ui(app, MODEL_STATUS, "CarPlay stopped. Dongle available.");
+}
+#endif
 static void auto_tick(void* app) {
     pthread_mutex_lock(g_auto_mtx);
     int command = g_auto_command; g_auto_command = 0; int abort = g_auto_abort;
     int jobs = g_hmi_jobs; g_hmi_jobs = 0;
     pthread_mutex_unlock(g_auto_mtx);
+#ifdef CIC_SINGLE_DONGLE
+    if (jobs & JOB_CP_ENDED) {
+        g_cp_polling = 0;
+        g_cp_ending = 1;
+        tilt_release("session ended");
+        tui_keys_release("session ended");
+        g_live_user = 0;
+        g_v.begin_wait = 0;
+        command = close_left() ? 4 : 0;  /* supersede any queued show */
+    }
+    if (!g_cp_polling || !g_cp_busy || !g_cp_busy()) {
+        if (command != 4) command = 0;
+        g_v.begin_wait = 0;
+    }
+#endif
     if (jobs & JOB_CONNECT_AUTO) do_connect(app, 1);
     if ((jobs & JOB_CIC_HOME) && g_live_disp && !g_cam) tui_go_cic_home("mfl -> CIC Home");
     NativeBackend b(app); long now = mono_ms();
@@ -2188,8 +2263,15 @@ static void auto_tick(void* app) {
     int voice = !abort && (voice_needs_tick() || prompt_needs_tick());
     pthread_mutex_lock(g_auto_mtx);
     g_auto_need_tick = !g_auto_abort && (g_auto_player.active() || voice || g_v.begin_wait || g_rgb_pending);
+#ifdef CIC_SINGLE_DONGLE
+    /* Only needed if the poller could not be created: stop is asynchronous. */
+    if (!g_auto_abort && g_cp_ending && g_cp_busy && g_cp_busy()) g_auto_need_tick = 1;
+#endif
     g_auto_phase_seen = g_auto_player.phase;
     pthread_mutex_unlock(g_auto_mtx);
+#ifdef CIC_SINGLE_DONGLE
+    cp_finish_handoff(app);
+#endif
 }
 /* A job of ours not run for 15 s: give up (status text, the late job closes: auto_tick), except while the player was
  * playing at the last tick. While playing, nothing waits on the tick: the route, cicaalive and the audio run without
@@ -2276,7 +2358,11 @@ static void auto_runtime_shutdown() {
 /* ======================= CarPlay session ======================= */
 /* Auto-open state (see the auto-open section below). */
 enum { AO_WAIT, AO_ON, AO_OFF, AO_CRASH, AO_NOHMI, AO_NOLIB, AO_PAUSED };
+#ifdef CIC_SINGLE_DONGLE
+static volatile int g_ao_state = AO_OFF;
+#else
 static volatile int g_ao_state = AO_WAIT;
+#endif
 static volatile int g_ao_running = 0;     /* an automatic start is in progress (marker on the HDD) */
 static volatile int g_ao_fails = 0;       /* automatic starts in a row without a picture */
 static volatile long g_ao_last_end = 0;   /* mono_ms() of the last session end */
@@ -2310,6 +2396,9 @@ static int dsp_patch_ensure() {
     int st = -1;
     if (pid > 0) { for (int i = 0; i < 40 && waitpid(pid, &st, WNOHANG) != pid; ++i) { struct timespec t = {0, 50000000}; nanosleep(&t, 0); } }
     if (pid > 0 && st == 0) { clog("DSP patch already linked"); return 1; }
+#ifdef CIC_SINGLE_DONGLE
+    if (pid > 0 && st == -1) { g_cp_helper_error = 1; return 0; }
+#endif
     if (!file_exists(CPL_DSP_IMG)) { clog("DSP image missing (run the installer)"); return 0; }
     int other = foreign_live();
     if (other) { clog_val("DSP patch not linked: a cicaalive that is not ours runs, pid", other); return 0; }
@@ -2321,6 +2410,9 @@ static int dsp_patch_ensure() {
         struct timespec t = {0, 250000000}; nanosleep(&t, 0);
     }
     clog_val("DSP patch status", st);
+#ifdef CIC_SINGLE_DONGLE
+    if (st == -1) g_cp_helper_error = 1;
+#endif
     return st == 0;
 }
 /* At the end of a session, only when Android Auto is installed too (CPL_AA_DSP_IMG): our link over the DSP image is
@@ -2334,6 +2426,9 @@ static void dsp_release() {
     int st = -1;
     if (pid > 0) { for (int i = 0; i < 40 && waitpid(pid, &st, WNOHANG) != pid; ++i) { struct timespec t = {0, 50000000}; nanosleep(&t, 0); } }
     clog_val("Android Auto installed: DSP link given back, status", st);
+#ifdef CIC_SINGLE_DONGLE
+    if (st != 0) g_cp_helper_error = 1;
+#endif
 }
 /* Once per session: AuxIn's input is named DEC2 (decoder 3) by the helper auxsrc in its own process, and the DRA300's
  * decoder 3 is probed (libcicplay opens it once and closes it again). Not undone at the end of a session: nothing else is
@@ -2364,6 +2459,10 @@ static void aux_poll() {
         clog_val("auxsrc dec2: ms since its start", (int)ms);
         if (st == 0) g_aux = 2; else aux_failed("auxsrc dec2: exit code in auxsrc.log's result line");
     } else if (r < 0) {
+#ifdef CIC_SINGLE_DONGLE
+        if (errno == EINTR) return;
+        g_cp_helper_error = 1;
+#endif
         g_aux_pid = 0; aux_failed("auxsrc dec2: waitpid failed");
     } else if (ms > 60000 && !g_aux_late) {
         g_aux_late = 1; aux_failed("auxsrc: did not end in 60 s (still waited for, never started twice)");
@@ -2488,18 +2587,35 @@ static void* cp_poll_thread(void*) {
     status_show(app, rs[0] ? rs : snap(g_cp_status(), st, sizeof st));
     g_ao_last_end = mono_ms();
     g_ao_need_unplug = 1;
+#ifdef CIC_SINGLE_DONGLE
+    /* Without a video session there may be no executor left to finish the
+     * handoff. Drain the helper here, never by blocking the HMI thread. */
+    while (g_app && g_aux_pid && !g_aux_late) { aux_poll(); if (g_aux_pid) sleep(1); }
+    if (g_aux_pid) g_cp_helper_error = 1;
+    if (!hmi_post(JOB_CP_ENDED)) clog("switch: final HMI job refused, keeping the dongle");
+#else
     if (g_cp_usb_hung && g_cp_usb_hung()) {
         clog_val("USB hung in this session; reconnects so far", g_usb_agains);
         if (g_session_shown && !g_bye && g_usb_agains < CPL_USB_AGAIN_MAX) { g_usb_again_ms = g_ao_last_end; g_usb_again = 1; }
     }
     g_cp_polling = 0;
+#endif
     return 0;
 }
 /* Connect, on the HMI thread: from the button, or from auto-open through the
  * executor. Returns 1 if a session was started. */
 static int do_connect(void* app, int automatic) {
     if (!app) return 0;
+#ifdef CIC_SINGLE_DONGLE
+    if (automatic || pthread_self() != g_hmi_tid) return 0;
+#endif
     if (!g_iba_marshal_ok && pthread_self() == g_hmi_tid) iba_capture_pu();
+#ifdef CIC_SINGLE_DONGLE
+    if (!g_iba_no_profile && (!g_iba_marshal_ok || !g_iba_queue_ready || auto_is_shutdown())) {
+        ui(app, MODEL_STATUS, CPL_MSG_CIC_NO_COMMUNICATION);
+        return 0;
+    }
+#endif
     if (g_iba_no_profile) {
         ui(app, MODEL_STATUS, CPL_MSG_UNSUPPORTED_VERSION);
         clog("Connect refused: no HmiMain profile for this CIC build");
@@ -2508,6 +2624,12 @@ static int do_connect(void* app, int automatic) {
     }
     location_activate(app);
     if (g_cp_polling) {             /* running in the background -> bring it back */
+#ifdef CIC_SINGLE_DONGLE
+        if (g_bye || !g_cp_busy || !g_cp_busy()) {
+            ui(app, MODEL_STATUS, "Waiting for CarPlay to close.");
+            return 0;
+        }
+#endif
         if (automatic) { ao_cancel("auto-open: session already running"); return 0; }
         g_live_user = 1; g_focus_left = 0;
         /* A display whose close had ended without success: only the close can be tried again. */
@@ -2530,10 +2652,34 @@ static int do_connect(void* app, int automatic) {
     if (!load_lib(app)) { if (automatic) ao_cancel("auto-open: libcicplay not loaded"); return 0; }
     if (g_logs) mkdir(CPL_LOGDIR, 0755);
     clog_val("connect: native route exports found", rgb_lib());
+#ifdef CIC_SINGLE_DONGLE
+    if (cic_switch_held(&g_cp_ticket)) {
+        ui(app, MODEL_STATUS, "CarPlay cleanup pending. Switch locked.");
+        return 0;
+    }
+    int gate = cic_switch_acquire(&g_cp_ticket, CIC_SWITCH_CP);
+    if (gate) {
+        clog_val("switch: CarPlay acquire refused", gate);
+        ui(app, MODEL_STATUS, gate == CIC_SWITCH_BUSY ? "Dongle in use. Disconnect Android Auto first."
+                                                     : "Dongle lock unavailable. Connect refused.");
+        return 0;
+    }
+    g_cp_ending = g_cp_uncertain = g_cp_helper_error = 0;
+    g_cp_voice_open = g_cp_prompt_open = 0;
+    clog("switch: CarPlay acquired the dongle");
+#endif
     int rc = g_cp_start();
     if (rc != 0) {
         ui(app, MODEL_STATUS, rc == 1 ? CPL_MSG_ALREADY_RUNNING : CPL_MSG_START_ERROR);
         if (automatic) ao_cancel("auto-open: cicplay_start refused");
+#ifdef CIC_SINGLE_DONGLE
+        /* -1 means pthread_create failed. A busy or unknown result may
+         * represent an active receiver and cannot release this ticket. */
+        if (rc == -1 && g_cp_busy && !g_cp_busy()) {
+            int err = cic_switch_release(&g_cp_ticket);
+            if (err) { clog_val("switch: rollback failed", err); ui(app, MODEL_STATUS, "CarPlay start failed. Switch locked."); }
+        } else clog("switch: cannot confirm receiver idle, keeping the dongle");
+#endif
         return 0;
     }
     keys_install();
@@ -2544,9 +2690,22 @@ static int do_connect(void* app, int automatic) {
     if (spawn(&cp_poll_thread) != 0) {
         g_cp_polling = 0; ui(app, MODEL_STATUS, CPL_MSG_THREAD_ERROR);
         if (automatic) ao_cancel("auto-open: no poll thread");
+#ifdef CIC_SINGLE_DONGLE
+        /* No poller ran (no AUX/DSP helpers). Ask the just-started
+         * receiver to stop. A tick can only release after it is idle. */
+        g_live_user = 0;
+        if (g_cp_input) g_cp_input(CICPLAY_IN_BYEBYE, 0, 0);
+        keys_restore();
+        g_cp_ending = 1;
+        if (!auto_request(4)) clog("switch: no cleanup worker, keeping the dongle");
+#endif
         return 0;
     }
+#ifdef CIC_SINGLE_DONGLE
+    ui(app, MODEL_STATUS, "Starting CarPlay...");
+#else
     ui(app, MODEL_STATUS, automatic ? CPL_MSG_CONNECT_AUTO : CPL_MSG_CONNECT_USB);
+#endif
     clog(automatic ? "auto-open: Connect" : "Connect pressed");
     return 1;
 }
@@ -4015,6 +4174,9 @@ static int ao_eval() {
 }
 
 static void hmi_ao_loop(volatile int* quit_flag) {
+#ifdef CIC_SINGLE_DONGLE
+    (void)quit_flag; return;  /* no USB watch or hang retries */
+#endif
     if (!quit_flag || *quit_flag || !g_app) return;
     g_ao_off = file_exists(CPL_AUTO_OFF);
     g_ao_crash = file_exists(CPL_AUTO_MARK);
@@ -4085,6 +4247,11 @@ static void hmi_on_disconnect(void* app) {
     else if (!g_cp_polling) close_retry(app);
 }
 static void hmi_on_auto(void* app) {
+#ifdef CIC_SINGLE_DONGLE
+    ui(app, MODEL_STATUS, "Single dongle: use Connect and Disconnect.");
+    status_line(app);
+    return;
+#endif
     int s = g_ao_state;
     int is_off = s == AO_WAIT ? file_exists(CPL_AUTO_OFF) || file_exists(CPL_AUTO_MARK)
                               : s == AO_OFF || s == AO_CRASH || s == AO_PAUSED;
@@ -4116,6 +4283,11 @@ static void hmi_on_visible(int vis) {
     visible_event(vis);
 }
 static void hmi_destroy() {
+#ifdef CIC_SINGLE_DONGLE
+    /* Destroy skips media ACKs and DSP idle. A later bind must not turn that
+     * partial cleanup into a successful handoff. */
+    g_cp_uncertain = 1;
+#endif
     keys_restore();
     tilt_release("plugin destroyed");
     tui_keys_release("plugin destroyed");

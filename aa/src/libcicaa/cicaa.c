@@ -74,6 +74,20 @@ int cicaa_auto_handoff_pending(void)
     int p;pthread_mutex_lock(&g_start_lock);p=!g_busy&&g_auto_handoff&&!g_launch_uncertain;pthread_mutex_unlock(&g_start_lock);
     return p;
 }
+#ifdef CIC_SINGLE_DONGLE
+/* cicaa_busy() only reports the worker lifetime. A failed supervisor reap
+ * outlives that worker and must block a switch until the CIC restarts. */
+int aa_pair_switch_idle(void);
+int cicaa_switch_idle(void)
+{
+    int idle=aa_pair_switch_idle();
+    if (idle!=1) return idle;
+    pthread_mutex_lock(&g_start_lock);
+    idle = g_launch_uncertain ? -1 : !g_busy;
+    pthread_mutex_unlock(&g_start_lock);
+    return idle;
+}
+#endif
 static int radio_guard(void *unused)
 {
     int allowed,pending;(void)unused;

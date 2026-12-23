@@ -29,6 +29,10 @@ def build(a):
         "-D__QNX__","-DCICAA_SDK_FREE","-DCICAA_EXPERIMENTAL_RADIO",
         '-DMBEDTLS_CONFIG_FILE="aa_crypto_config.h"']
     flags+=["-I"+str(p) for p in (ABI,A,AA/"src/common",ROOT/"shared",a.mbedtls/"include",a.mbedtls/"library")]
+    public=WIRED|RADIO|PAIR
+    if a.single_dongle:
+        flags+=["-DCIC_SINGLE_DONGLE"]
+        public=public|{"cicaa_switch_idle"}
     names="aa_core aa_usb_qnx cicaa aa_video aa_video_native aa_tcp aa_wl_bootstrap aa_wl_worker aa_radio_ipc aa_radio_projection aa_radio_runtime aa_radio_launcher aa_pair_ui".split()
     with tempfile.TemporaryDirectory() as td:
         t=Path(td)
@@ -57,11 +61,11 @@ def build(a):
             o=t/(soname+".o");run(a.prefix+"as","-little","--isa=sh4","-o",o,asm)
             so=t/soname;run(a.prefix+"ld","-EL","-shared","--hash-style=sysv","-soname",soname,"-o",so,o);stubs.append(so)
         syms=symbols(a.prefix,combined,False,False)
-        if not (WIRED|RADIO|PAIR|{"aa_session","aa_radio_runtime_open","mbedtls_ssl_handshake"})<=syms:
+        if not (public|{"aa_session","aa_radio_runtime_open","mbedtls_ssl_handshake"})<=syms:
             raise ValueError("missing actual AA implementation")
         name="libcicaa.experimental.so";out=t/name
         script=t/"exports.map"
-        script.write_text("{global: "+"; ".join(sorted(WIRED|RADIO|PAIR))+"; local: *;};\n")
+        script.write_text("{global: "+"; ".join(sorted(public))+"; local: *;};\n")
         run(a.prefix+"ld","-EL","-shared","--hash-style=sysv","-z","norelro","-z","nocombreloc",
             "-z","max-page-size=4096","-z","common-page-size=4096","-z","defs","-Bsymbolic-functions","--gc-sections",
             "--version-script",script,"-soname",name,"-o",out,combined,*stubs)
@@ -71,7 +75,7 @@ def build(a):
             raise ValueError("linked DSO discarded required code")
         if d["kind"]!=3 or d["elf_flags"]!=9 or d["load_alignments"]!=[4096] or d["linux_versions"]:
             raise ValueError("wrong SH4 DSO metadata")
-        if d["exports"]!=(WIRED|RADIO|PAIR):raise ValueError("bad public API")
+        if d["exports"]!=public:raise ValueError("bad public API")
         if set(d["dynamic_tags"])-set(ref["dynamic_tags"]) or set(d["relocations"])-set(ref["relocations"]):
             raise ValueError(f"new loader tags {set(d['dynamic_tags'])-set(ref['dynamic_tags'])} or relocations {set(d['relocations'])-set(ref['relocations'])}")
         actual={k:sorted(set(v)&d["imports"]) for k,v in groups.items()}
@@ -87,6 +91,7 @@ def build(a):
                 "target_full_audit_passed":ar["passed"],"missing_provider_libraries":ar["missing_libraries"],
                 "comparison":compare(ref,d,True),
                 "wired_entropy_requires_real_random_device_or_provisioned_seed":True,"microphone_and_speech_disabled":True}
+        if a.single_dongle:report["single_dongle"]=True
         a.out.mkdir(parents=True)
         (a.out/name).write_bytes(raw)
         (a.out/"abi-report.json").write_text(json.dumps(report,indent=2)+"\n")
@@ -94,6 +99,7 @@ def build(a):
 
 if __name__=="__main__":
     p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--single-dongle",action="store_true",help="Export explicit radio teardown status for the manual switch experiment")
     p.add_argument("--cc",default="sh4-linux-gnu-gcc")
     p.add_argument("--prefix",default="sh4-linux-gnu-")
     p.add_argument("--libc",type=Path,required=True)

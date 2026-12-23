@@ -298,7 +298,7 @@ def check_no_imported_sfuncs(lib):
                          '(see SFUNC_MEMBERS in tools/build.py)')
 
 
-def build_libcicplay(t, b, mbedtls):
+def build_libcicplay(t, b, mbedtls, single_dongle=False):
     common = ['-m4', '-ml', '-D_QNX_SOURCE', '-fPIC', '-Os', '-Wall',
               '-I' + rel(SRC / 'cic'), '-I' + rel(mbedtls / 'include'),
               '-DMBEDTLS_USER_CONFIG_FILE=<mbedtls_user_config.h>']
@@ -347,6 +347,8 @@ def build_libcicplay(t, b, mbedtls):
                  '-I' + rel(ROOT / 'third_party/monocypher/src'), '-I' + rel(ROOT / 'third_party/monocypher/src/optional'),
                  '-I' + rel(faad / 'include'),
                  '-I' + rel(opus / 'include')] + lwip_inc + common
+    if single_dongle:
+        lib_flags.append('-DCIC_SINGLE_DONGLE')
     fast_flags = ['-O2' if f == '-Os' else f for f in lib_flags] + ['-finline-functions', '-fomit-frame-pointer']
     # Audio and video ChaCha20-Poly1305 run on every packet. Stream AEAD goes
     # through ap_chacha_aead.c and the hand-written SH4 assembly kernels below
@@ -357,6 +359,9 @@ def build_libcicplay(t, b, mbedtls):
     lib_srcs = []
     for d in ('common', 'mfi', 'iap2', 'airplay', 'wired', 'net', 'bt', 'wireless', 'cic'):
         lib_srcs += sorted((SRC / d).glob('*.c'))
+    if single_dongle:
+        objs += compile_all(t, [REPO / 'shared/cic_switch.c'], b / 'obj/switch', lib_flags,
+                            deps=[REPO / 'shared/cic_switch.h'])
     lib_srcs += third_party_sources('monocypher')
     objs += compile_all(t, [f for f in lib_srcs if f not in fast_srcs], b / 'obj/cicplay', lib_flags)
     # playfair (FairPlay v3, screen mirroring) reads its byte buffers through uint32_t pointers: no strict aliasing.
@@ -375,6 +380,7 @@ def build_libcicplay(t, b, mbedtls):
     hmi_o = b / 'obj/cicplay/plugin_cpl_hmi.o'
     t.run('ntosh-g++-3.3.5', ['-m4', '-ml', '-D_QNX_SOURCE', '-fPIC', '-Os', '-fno-exceptions', '-fno-rtti',
                               '-I' + rel(SRC / 'cic'), '-I' + rel(SRC / 'plugin'),
+                              *(['-DCIC_SINGLE_DONGLE'] if single_dongle else []),
                               '-c', rel(SRC / 'plugin/cpl_hmi.cpp'), '-o', hmi_o])
     objs.append(hmi_o)
     objs += libgcc_sfuncs(t, b)
@@ -460,16 +466,23 @@ def build_dspload(t, b):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--out', default=str(ROOT / 'out'))
+    ap.add_argument('--single-dongle', action='store_true',
+                    help='Build only an experimental manual-switch library. No USB installer.')
     ap.add_argument('--no-blob', action='store_true', help='stick without the H.264 DSP blobs (CPL/h264blob*.bin)')
     args = ap.parse_args()
     out = Path(args.out)
-    b = out / 'build'
+    b = out / ('switch-experimental' if args.single_dongle else 'build')
     b.mkdir(parents=True, exist_ok=True)
     mbedtls = Path(os.environ.get('MBEDTLS_DIR', AA / 'third_party/mbedtls'))
     if not (mbedtls / 'library/ecdsa.c').exists():
         raise SystemExit(f'mbed TLS 3.6 not found at {mbedtls} (set MBEDTLS_DIR)')
     cp_ver = version()
     t = Tool()
+
+    if args.single_dongle:
+        lib = build_libcicplay(t, b, mbedtls, single_dongle=True)
+        print(f'Experimental library only: {lib}. NOT validated on CIC. No USB bundle generated.')
+        return
 
     blobs = {} if args.no_blob else {img: h264_blob(img) for img in DSP_IMAGES}
 

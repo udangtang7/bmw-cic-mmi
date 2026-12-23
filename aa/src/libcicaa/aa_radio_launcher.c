@@ -92,7 +92,11 @@ int aa_radio_launch_open(struct aa_radio_launch *l,const struct aa_radio_launch_
         source=placeholder[0];close(placeholder[1]);
     }
     l->failure_stage=2;
-    if(source<3||!radio_local_input(source)||cloexec(source))goto done;
+    /* The internally created system placeholder is already CLOEXEC and
+     * has no peer by design. QNX getpeername returns ENOTCONN (257).
+     * It must never be treated as an entropy source. External input is
+     * still validated exactly as before. */
+    if(source<3||(!system_entropy&&(!radio_local_input(source)||cloexec(source))))goto done;
     l->failure_stage=3;
     if(!secure_executable(c->args[0])||!secure_executable(c->args[1]))goto done;
     l->failure_stage=4;

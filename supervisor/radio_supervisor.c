@@ -277,7 +277,7 @@ static int hmi_mode(int argc,char **argv,long maxfd)
     memset(pool,0,sizeof(pool));
     if(argc!=17||!secure_executable(argv[2])||argv[3][0]!='/')return 2;
     system_entropy=!strcmp(argv[4],"system");
-    /* f = source (or empty placeholder pipe at fd 3), control, projection, TLS output, HMI watchdog. */
+    /* f = source (or empty placeholder stream at fd 3), control, projection, TLS output, HMI watchdog. */
     for(i=0;i<5;i++){
         if(i==0&&system_entropy)v=3;
         else if(uint_arg(argv[4+i],65535,&v))return 2;
@@ -286,7 +286,9 @@ static int hmi_mode(int argc,char **argv,long maxfd)
         for(j=0;j<i;j++)if(f[j]==f[i])return 2;
         if(cloexec(f[i]))return 2;
         if(i>=1&&i<=3){if(!radio_local_stream(f[i]))return 2;}
-        else if(!radio_local_input(f[i]))return 2;
+        /* System fd 3 is an unused, closed-peer placeholder, not input.
+         * The descriptor is checked above and closed before entropy_open. */
+        else if(!(i==0&&system_entropy)&&!radio_local_input(f[i]))return 2;
     }
     hmi_watchdog=f[4];
     lock=radio_lock_open(argv[3],0);

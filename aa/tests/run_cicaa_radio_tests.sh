@@ -9,10 +9,11 @@ $cc -std=gnu99 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror -pthread ${TEST_C
   aa/tests/test_cicaa_radio_worker.c aa/src/libcicaa/cicaa.c \
   aa/src/libcicaa/aa_radio_launcher.c aa/src/libcicaa/aa_radio_runtime.c aa/src/libcicaa/aa_radio_projection.c \
   aa/src/libcicaa/aa_radio_ipc.c aa/src/libcicaa/aa_tcp.c \
-  aa/src/libcicaa/aa_wl_worker.c aa/src/libcicaa/aa_wl_bootstrap.c -o "$work/worker"
+  aa/src/libcicaa/aa_wl_worker.c aa/src/libcicaa/aa_wl_bootstrap.c \
+  aa/tests/fakes/qnx_closed_peer.c -Wl,--wrap=getpeername -o "$work/worker"
 python3 aa/tests/test_cicaa_radio_worker.py "$work/worker"
 flags="-std=gnu99 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror -pthread"
-$cc $flags ${TEST_CFLAGS:-} -Ishared supervisor/radio_supervisor.c -o "$work/supervisor"
+$cc $flags ${TEST_CFLAGS:-} -Ishared supervisor/radio_supervisor.c aa/tests/fakes/qnx_closed_peer.c -Wl,--wrap=getpeername -o "$work/supervisor"
 $cc $flags ${TEST_CFLAGS:-} -DCP_RADIO_DAEMON_TEST -Ishared -Icpl/src/radio_service -Icpl/src/common -Icpl/src \
     cpl/tests/test_radio_session.c cpl/src/radio_service/cp_radio_service_main.c \
     cpl/src/radio_service/cp_radio_session.c cpl/src/radio_service/cp_radio_ipc.c \

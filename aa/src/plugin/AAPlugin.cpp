@@ -119,7 +119,11 @@ enum {
     ACTION_BACK_MAIN = 3,          /* hmiAction -> page 10 */
     ACTION_CONNECT = 181, ACTION_ZOOM = 185, ACTION_LOGS = 204, ACTION_DISCONNECT = 187,
     ACTION_AUDIO = 189, ACTION_AUTO = 191,
-    MODEL_STATUS = 182,            /* connection status text (kept, no label on the page) */
+#ifdef AAP_COMPAT_HMI
+    MODEL_STATUS = 186,            /* visible label in the proven 0.1.0 XML */
+#else
+    MODEL_STATUS = 182,
+#endif
     MODEL_SCREEN = 186,
     ACTION_TRANSPORT = 192, MODEL_TRANSPORT = 246,
     ACTION_PAIR = 193,
@@ -1347,7 +1351,7 @@ static void keys_install();
 static bool onConnect(void* obj, const bmw::Parcel&) {
     bmw::PluginApp* app = static_cast<bmw::PluginApp*>(obj);
 #ifdef AAP_EXPERIMENTAL_AUTO_TRANSPORT
-    if(g_pair_active)return true;
+    if(g_pair_active){pair_refresh(app);if(g_pair_active)return true;}
 #endif
     g_user_off = 0;
     language_activate(app);
@@ -1407,7 +1411,11 @@ static bool onConnect(void* obj, const bmw::Parcel&) {
     if (rc != 0) { ui(app, MODEL_STATUS, rc == 1 ? "Already running" : "Error starting AA"); return true; }
     g_resume.begin(); g_live_user = 1; g_aa_polling = 1;
     if (spawn(&aa_poll_thread) != 0) { if (g_aa_cancel_pending) g_aa_cancel_pending(); g_resume.cancel(); g_live_user = 0; g_aa_polling = 0; ui(app, MODEL_STATUS, "Error creating thread"); return true; }
+#ifdef AAP_EXPERIMENTAL_AUTO_TRANSPORT
+    ui(app, MODEL_STATUS, transport_ready()&&transport_mode()!=1?"Starting automatic connection...":"Connect the phone via USB...");
+#else
     ui(app, MODEL_STATUS, "Connect the phone via USB...");
+#endif
     return true;
 }
 /* The one status line of the page: "Screen: Normal | BT Audio" (+ " | Auto", " | Logs ON").
@@ -1443,6 +1451,9 @@ static void status_line(bmw::PluginApp* app) {
         ui(app,MODEL_PAIR_STATUS,line);
     }
 #endif
+#endif
+#ifdef AAP_COMPAT_HMI
+    if(g_aa_polling)return;
 #endif
     char b[256]; unsigned n = put_str(b, 0, tr("Screen: "));
     n = put_str(b, n, tr(kMode[screen_mode()]));

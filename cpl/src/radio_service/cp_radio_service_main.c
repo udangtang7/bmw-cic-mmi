@@ -5,6 +5,7 @@
 #include "radio_owner_lock.h"
 #include "radio_diag.h"
 #include "radio_local_fd.h"
+#include "radio_boot_trace.h"
 #include "bt_pair_store.h"
 #include <poll.h>
 #include <errno.h>
@@ -148,14 +149,16 @@ int main(int argc,char **argv)
     struct cp_radio_session *session=NULL;
     struct cp_radio_ipc *ipc=NULL;
     struct sigaction action;
-    int fds[3],i,rc=1,lock=-1;
+    int fds[3],i,rc=1,lock=-1,phase=40;
     unsigned wd;
     memset(fds,0xff,sizeof fds);
     memset(&c,0,sizeof(c));memset(&pool,0,sizeof(pool));memset(&action,0,sizeof(action));
+    radio_trace(RADIO_TRACE_P,phase,0);
     if(configure(&c,argc,argv,fds)){
         radio_diag(2,"usage: cic-radio-service CONTROL_FD PROJECTION_FD ENTROPY_FD BT_MAC WIFI_MAC SDP_UUID_HEX RFCOMM_CHANNEL SSID FW_DIR BOND_DIR TCP_PORT [WATCHDOG_FD LOCK_FILE]\n");
         return 2;
     }
+    phase=41;radio_trace(RADIO_TRACE_P,phase,0);
     if(argc==14){
         if(integer(argv[12],65535,&wd)||wd<3||wd==(unsigned)fds[0]||
            wd==(unsigned)fds[1]||wd==(unsigned)fds[2]||!argv[13][0]||
@@ -171,28 +174,35 @@ int main(int argc,char **argv)
     if(sigaction(SIGTERM,&action,NULL)||sigaction(SIGINT,&action,NULL))goto done;
     /* Check every local endpoint and entropy BEFORE touching USB hardware. */
     for(i=0;i<3;i++){
+        phase=42+i;radio_trace(RADIO_TRACE_P,phase,0);
         if(cp_local_byte_io_attach(&sockets[i],fds[i],&io[i])||
            fcntl(fds[i],F_SETFD,FD_CLOEXEC)<0)goto done;
     }
+    phase=45;radio_trace(RADIO_TRACE_P,phase,0);
     if(argc==14){lock=radio_lock_open(argv[13],1);if(lock<0)goto done;}
     if(!strcmp(argv[4],"paired")){
         uint8_t selected[6];
         if(bt_pair_store_peer(c.bt.state_dir,selected)||memcmp(selected,c.bt_peer,6))goto done;
     }
+    phase=46;radio_trace(RADIO_TRACE_P,phase,0);
     if(cancelled()||entropy_fill(&pool,&io[2]))goto done;
     close(fds[2]);fds[2]=-1;
     c.ap.random=entropy_take;c.ap.user=&pool;
     if(cancelled())goto done;
     /* Supervisor must ensure exclusive use: no production CarPlay USB owner.
      * The existing QNX backend handles supported USB IDs and mode switching. */
+    phase=47;radio_trace(RADIO_TRACE_P,phase,0);
     usb=cp_rtl_qnx_open(clock64()+10000,cancelled,&wifi,&bt);
     if(!usb||!wifi||!bt||cancelled())goto done;
+    phase=48;radio_trace(RADIO_TRACE_P,phase,0);
     session=cp_radio_start(wifi,bt,&c,fds[1],clock32(NULL));
     if(!session)goto done;
     fds[1]=-1;
+    phase=49;radio_trace(RADIO_TRACE_P,phase,0);
     ipc=cp_radio_ipc_attach(session,fds[0],clock32,guard,NULL);
     if(!ipc)goto done;
     fds[0]=-1;session=NULL;
+    phase=50;radio_trace(RADIO_TRACE_P,phase,0);
     while(!cancelled()){
         int step=cp_radio_ipc_step(ipc);
         if(step<0)break;
@@ -200,6 +210,7 @@ int main(int argc,char **argv)
     }
     if(stopped&&!clock_failed)rc=0;
 done:
+    if(rc)radio_trace(RADIO_TRACE_P,phase,errno);
     if(ipc)cp_radio_ipc_stop(ipc);
     if(session)cp_radio_stop(session);
     if(usb)cp_rtl_qnx_close(usb);

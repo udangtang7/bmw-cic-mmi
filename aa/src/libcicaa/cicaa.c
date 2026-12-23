@@ -35,6 +35,7 @@
 #include "cicaa_radio_api.h"
 #include "aa_radio_launcher.h"
 #include "aa_connection_policy.h"
+#include "radio_boot_trace.h"
 #endif
 
 static char g_status[128] = "not started";
@@ -244,6 +245,7 @@ static void *worker(void *arg)
         int endpoints[3],started=0;
         child.pid=-1;child.watchdog=-1;child.failure_stage=0;child.failure_errno=0;
         if(radio->provider){
+            radio_trace(RADIO_TRACE_H,0,0);radio_trace(RADIO_TRACE_S,0,0);radio_trace(RADIO_TRACE_P,0,0);
             st("Starting wireless radio...");
             if(!radio_guard(NULL)){
                 if(radio->source>=0)close(radio->source);
@@ -269,6 +271,11 @@ static void *worker(void *arg)
             pthread_mutex_lock(&g_start_lock);g_launch_uncertain=1;pthread_mutex_unlock(&g_start_lock);
             snprintf(g_result,sizeof g_result,"Radio cleanup uncertain; restart required");
             st("Wireless cleanup failed");
+        }
+        if(err!=AA_WL_OK&&!g_launch_uncertain){
+            char h[32],s[32],p[32];
+            radio_trace_read(RADIO_TRACE_H,h);radio_trace_read(RADIO_TRACE_S,s);radio_trace_read(RADIO_TRACE_P,p);
+            if(started)snprintf(g_result,sizeof g_result,"Wireless bootstrap failed (%d) H=%s S=%s P=%s",(int)err,h,s,p);
         }
         goto launch_done;
 launch_failed:

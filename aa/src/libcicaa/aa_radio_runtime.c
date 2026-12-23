@@ -1,4 +1,5 @@
 #include "aa_radio_runtime.h"
+#include "radio_boot_trace.h"
 #include <stdint.h>
 #include <string.h>
 #include <sys/socket.h>
@@ -30,15 +31,17 @@ int aa_radio_runtime_open(struct aa_radio_runtime *r,int control,int projection,
 {
     struct aa_tcp seed;aa_transport_t t;
     unsigned got=0;int64_t start=now_ms(),now;
-    int rc=-1;
+    int rc=-1,phase=10;
     enum aa_wl_error e=AA_WL_CONFIG;
     if(out)memset(out,0,sizeof(*out));
     if(r){memset(r,0,sizeof(*r));r->projection.fd=-1;}
     if(!r||!out||!guard||!timeout||timeout>120000||start<0||
        control==projection||control==entropy||projection==entropy||
        !local_socket(control)||!local_socket(projection)||!local_socket(entropy))goto done;
+    phase=11;radio_trace(RADIO_TRACE_H,phase,0);
     e=AA_WL_IO;
     if(aa_tcp_attach(&seed,entropy,250,&t))goto done;
+    phase=12;radio_trace(RADIO_TRACE_H,phase,0);
     while(got<sizeof(r->entropy)){
         int n;now=now_ms();
         if(guard(u)<=0){e=AA_WL_UNAUTHORIZED;goto done;}
@@ -50,11 +53,13 @@ int aa_radio_runtime_open(struct aa_radio_runtime *r,int control,int projection,
     close(entropy);entropy=-1;
     now=now_ms();
     if(now<0||now-start>=timeout){e=AA_WL_TIMEOUT;goto done;}
+    phase=13;radio_trace(RADIO_TRACE_H,phase,0);
     rc=aa_radio_projection_open(&r->projection,control,projection,
                 timeout-(unsigned)(now-start),1000,guard,u,out,&e);
     control=projection=-1; /* ownership transferred even on failure */
     if(!rc)r->ready=1;
 done:
+    if(rc)radio_trace(RADIO_TRACE_H,phase,errno);else radio_trace(RADIO_TRACE_H,14,0);
     close_distinct(control,projection,entropy);
     if(rc&&r)aa_radio_runtime_close(r);
     if(error)*error=e;

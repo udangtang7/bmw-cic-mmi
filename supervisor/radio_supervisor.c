@@ -2,6 +2,7 @@
 #include "radio_owner_lock.h"
 #include "radio_diag.h"
 #include "radio_local_fd.h"
+#include "radio_boot_trace.h"
 #include <errno.h>
 #include <limits.h>
 #include <poll.h>
@@ -269,16 +270,18 @@ done:
  * HMI receives only a private control, projection and TLS seed stream. */
 static int hmi_mode(int argc,char **argv,long maxfd)
 {
-    unsigned v;int f[5],i,j,lock=-1,seed=-1,rc=1,pk[4],system_entropy;
+    unsigned v;int f[5],i,j,lock=-1,seed=-1,rc=1,pk[4],system_entropy,phase=20;
     int p[2][2]={{-1,-1},{-1,-1}};
     unsigned char pool[SEED_BYTES];
     char texts[4][16],*provider[15];
     struct children c;memset(&c,0,sizeof(c));
     memset(pool,0,sizeof(pool));
+    radio_trace(RADIO_TRACE_S,phase,0);
     if(argc!=17||!secure_executable(argv[2])||argv[3][0]!='/')return 2;
     system_entropy=!strcmp(argv[4],"system");
     /* f = source (or empty placeholder stream at fd 3), control, projection, TLS output, HMI watchdog. */
     for(i=0;i<5;i++){
+        radio_trace(RADIO_TRACE_S,21+i,0);
         if(i==0&&system_entropy)v=3;
         else if(uint_arg(argv[4+i],65535,&v))return 2;
         if(v<3||v>=(unsigned long)maxfd)return 2;
@@ -290,26 +293,40 @@ static int hmi_mode(int argc,char **argv,long maxfd)
          * The descriptor is checked above and closed before entropy_open. */
         else if(!(i==0&&system_entropy)&&!radio_local_input(f[i]))return 2;
     }
+    phase=26;radio_trace(RADIO_TRACE_S,phase,0);
     hmi_watchdog=f[4];
     lock=radio_lock_open(argv[3],0);
     if(lock<0||!provider_free(lock)||stopped||hmi_gone())goto done;
+    phase=27;radio_trace(RADIO_TRACE_S,phase,0);
     if(system_entropy)close_fd(&f[0]);
     seed=entropy_open(argv[4],argv[3]);if(seed==-1)goto done;
+    phase=28;radio_trace(RADIO_TRACE_S,phase,0);
     if(make_pair(p[0],0)||make_pair(p[1],1))goto done;
     /* Never expose the WPA2 bytes to HMI or TLS bytes to the provider.
      * Both pools must be complete before starting or enabling hardware. */
-    if(entropy_read(seed,pool)||send_seed(p[0][1],pool))goto done;
-    wipe(pool,sizeof(pool));close_fd(&p[0][1]);
-    if(entropy_read(seed,pool)||stopped||hmi_gone()||send_seed(f[3],pool))goto done;
-    wipe(pool,sizeof(pool));close_fd(&f[3]);close_fd(&seed);f[0]=-1;
+    phase=29;radio_trace(RADIO_TRACE_S,phase,0);
+    if(entropy_read(seed,pool))goto done;
+    phase=30;radio_trace(RADIO_TRACE_S,phase,0);
+    if(send_seed(p[0][1],pool))goto done;
+    wipe(pool,sizeof(pool));
+    phase=31;radio_trace(RADIO_TRACE_S,phase,0);
+    if(entropy_read(seed,pool)||stopped||hmi_gone())goto done;
+    phase=32;radio_trace(RADIO_TRACE_S,phase,0);
+    if(send_seed(f[3],pool))goto done;
+    /* Readers consume exactly 4096 bytes. Do not disconnect their peers
+     * early: QNX may reject getpeername/recv on closed-peer streams. Both
+     * write ends remain owned only by this supervisor until cleanup. */
+    wipe(pool,sizeof(pool));close_fd(&seed);f[0]=-1;
     pk[0]=f[1];pk[1]=f[2];pk[2]=p[0][0];pk[3]=p[1][0];
     for(i=0;i<4;i++)snprintf(texts[i],sizeof(texts[i]),"%d",pk[i]);
     provider[0]=argv[2];provider[1]=texts[0];provider[2]=texts[1];provider[3]=texts[2];
     for(i=0;i<8;i++)provider[i+4]=argv[i+9];
     provider[12]=texts[3];provider[13]=argv[3];provider[14]=NULL;
+    phase=33;radio_trace(RADIO_TRACE_S,phase,0);
     if(stopped||hmi_gone())goto done;
     c.pid[0]=spawn(provider,pk,4,maxfd);if(c.pid[0]<0)goto done;
     close_fd(&f[1]);close_fd(&f[2]);close_fd(&p[0][0]);close_fd(&p[1][0]);
+    phase=34;radio_trace(RADIO_TRACE_S,phase,0);
     while(!stopped&&!hmi_gone()){
         if(reap(&c,0)<0||c.done[0])break;
         nap();
@@ -317,6 +334,7 @@ static int hmi_mode(int argc,char **argv,long maxfd)
     if(stopped||hmi_gone())rc=0;
     else if(c.done[0]&&WIFEXITED(c.status[0])&&WEXITSTATUS(c.status[0])==0)rc=0;
 done:
+    if(rc)radio_trace(RADIO_TRACE_S,phase,errno);
     wipe(pool,sizeof(pool));
     /* Revoke hardware before releasing the ownership lock. */
     for(i=0;i<2;i++)for(j=0;j<2;j++)close_fd(&p[i][j]);
@@ -331,12 +349,14 @@ int main(int argc,char **argv)
 {
     struct sigaction action;sigset_t mask;unsigned attempts,i;int lock=-1,entropy=-1,result=1,last=-1;long maxfd;
     int hmi=argc>1&&!strcmp(argv[1],"--hmi");
+    if(hmi)radio_trace(RADIO_TRACE_S,17,0);
     if(!hmi&&(argc!=14||!secure_executable(argv[1])||!secure_executable(argv[2])||argv[3][0]!='/'||
        uint_arg(argv[5],10,&attempts)||!attempts)){
         radio_diag(2,"usage: cic-radio-supervisor PROVIDER_PATH AA_CLIENT_PATH LOCK_FILE ENTROPY_FD_OR_system ATTEMPTS BT_MAC WIFI_MAC SDP_UUID_HEX RFCOMM_CHANNEL SSID FW_DIR BOND_DIR TCP_PORT\n");
         return 2;
     }
     for(i=0;i<3;i++)if(fcntl((int)i,F_GETFD)<0)return 2;
+    if(hmi)radio_trace(RADIO_TRACE_S,18,0);
     maxfd=sysconf(_SC_OPEN_MAX);if(maxfd<16||maxfd>INT_MAX)return 2;
 #ifdef CP_RADIO_STANDALONE_SIGPIPE
     if(signal(SIGPIPE,SIG_IGN)==SIG_ERR)return 1;
@@ -346,7 +366,7 @@ int main(int argc,char **argv)
     action.sa_handler=SIG_DFL;if(sigaction(SIGCHLD,&action,NULL))return 1;
     sigemptyset(&mask);sigaddset(&mask,SIGTERM);sigaddset(&mask,SIGINT);sigaddset(&mask,SIGCHLD);
     if(sigprocmask(SIG_UNBLOCK,&mask,NULL))return 1;
-    if(hmi)return hmi_mode(argc,argv,maxfd);
+    if(hmi){radio_trace(RADIO_TRACE_S,19,0);return hmi_mode(argc,argv,maxfd);}
     lock=radio_lock_open(argv[3],0);
     if(lock<0){radio_diag(2,"radio supervisor: owner lock unavailable\n");goto done;}
     entropy=entropy_open(argv[4],argv[3]);

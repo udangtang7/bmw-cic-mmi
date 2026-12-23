@@ -300,7 +300,7 @@ static int start_selected() {
     if(!g_native_backend||!transport_ready()||transport_mode()==1)return g_aa_start();
     if(!g_aa_start_auto)return -1;
     static const char* const args[11]={
-        AAP_DIR "/radio/cic_radio_supervisor26", AAP_DIR "/radio/cic_radio_provider25",
+        AAP_DIR "/radio/cic_radio_supervisor27", AAP_DIR "/radio/cic_radio_provider27",
         AAP_DIR "/radio/owner.lock", "paired", "auto",
         "4de17a0052cb11e6bdf40800200c9a66", "5", "BMW-CIC-MMI",
         AAP_DIR "/radio/firmware", AAP_DIR "/radio/bonds", "5288"};
@@ -1380,7 +1380,7 @@ static bool onConnect(void* obj, const bmw::Parcel&) {
 #ifdef AAP_EXPERIMENTAL_AUTO_TRANSPORT
         g_native_backend=false;
         if (file_exists(AAP_DIR "/radio/backend21.on")) {
-            h=dlopen(AAP_DIR "/radio/libcicaa.launch26.so",2);
+            h=dlopen(AAP_DIR "/radio/libcicaa.launch27.so",2);
             if(h)g_native_backend=true;
         }
 #endif
@@ -1582,7 +1582,7 @@ static bool onPair(void* obj,const bmw::Parcel&) {
     if(g_aa_polling||(g_aa_busy&&g_aa_busy())||auto_busy_control()||g_iba.owns_resources()||g_iba_layer||g_iba_source_changed||g_iba.pending()||g_iba_restore_failed||g_iba_suspended){
         ui(app,MODEL_PAIR_STATUS,"Disconnect Android Auto first");return true;
     }
-    void* h=dlopen(AAP_DIR "/radio/libcicaa.launch26.so",2);
+    void* h=dlopen(AAP_DIR "/radio/libcicaa.launch27.so",2);
     if(h){
         g_pair_begin=(int(*)())dlsym(h,"cicaa_pair_begin");
         g_pair_poll=(int(*)(char*))dlsym(h,"cicaa_pair_poll");

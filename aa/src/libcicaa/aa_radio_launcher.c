@@ -1,4 +1,5 @@
 #include "aa_radio_launcher.h"
+#include "radio_local_fd.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -36,9 +37,9 @@ int aa_radio_launch_config_init(struct aa_radio_launch_config *c,const char *con
        c->args[2][0]!='/'||c->args[8][0]!='/'||c->args[9][0]!='/')return -1;
     return 0;
 }
-static int make_pair(int p[2],int pipe_only)
+static int make_pair(int p[2])
 {
-    if(pipe_only?pipe(p):socketpair(AF_UNIX,SOCK_STREAM,0,p))return -1;
+    if(socketpair(AF_UNIX,SOCK_STREAM,0,p))return -1;
     if(p[0]<3||p[1]<3||cloexec(p[0])||cloexec(p[1])){
         close_fd(&p[0]);close_fd(&p[1]);return -1;
     }
@@ -81,29 +82,22 @@ int aa_radio_launch_open(struct aa_radio_launch *l,const struct aa_radio_launch_
     int p[4][2]={{-1,-1},{-1,-1},{-1,-1},{-1,-1}},map[8],i,j,rc=-1;
     int system_entropy=source==-1;
     char *a[18],*const fixed[]={"--hmi","3","4","5","6","7"};
-    struct stat st;
-    l->pid=-1;l->watchdog=-1;
+    l->pid=-1;l->watchdog=-1;l->failure_stage=1;l->failure_errno=0;
     for(i=0;i<3;i++)out[i]=-1;
     /* Keep the same eight-fd target mapping even in system mode.
-     * A private empty pipe is a placeholder, never an entropy source. */
+     * A private empty stream is a placeholder, never an entropy source. */
     if(system_entropy){
         int placeholder[2];
-        if(make_pair(placeholder,1))goto done;
+        if(make_pair(placeholder))goto done;
         source=placeholder[0];close(placeholder[1]);
     }
-    if(source<3||fstat(source,&st)||(!S_ISFIFO(st.st_mode)&&!S_ISSOCK(st.st_mode))||
-       !secure_executable(c->args[0])||!secure_executable(c->args[1])||cloexec(source))goto done;
-    if(S_ISSOCK(st.st_mode)){
-        struct sockaddr_storage peer;socklen_t n=sizeof(peer),tn;int type;
-        memset(&peer,0,sizeof(peer));tn=sizeof(type);
-        if(getpeername(source,(struct sockaddr *)&peer,&n)||n<2||peer.ss_family!=AF_UNIX||
-           getsockopt(source,SOL_SOCKET,SO_TYPE,&type,&tn)||tn!=sizeof(type)||type!=SOCK_STREAM)goto done;
-    }else{
-        int flags=fcntl(source,F_GETFL,0);
-        if(flags<0||(flags&O_ACCMODE)!=O_RDONLY)goto done;
-    }
+    l->failure_stage=2;
+    if(source<3||!radio_local_input(source)||cloexec(source))goto done;
+    l->failure_stage=3;
+    if(!secure_executable(c->args[0])||!secure_executable(c->args[1]))goto done;
+    l->failure_stage=4;
     for(i=0;i<3;i++)if(fcntl(i,F_GETFD)<0)goto done;
-    for(i=0;i<4;i++)if(make_pair(p[i],i==3))goto done;
+    for(i=0;i<4;i++){l->failure_stage=5+i;if(make_pair(p[i]))goto done;}
     a[0]=(char *)c->args[0];a[1]=fixed[0];a[2]=(char *)c->args[1];a[3]=(char *)c->args[2];
     for(i=0;i<5;i++)a[4+i]=fixed[1+i];
     for(i=0;i<8;i++)a[9+i]=(char *)c->args[3+i];
@@ -112,11 +106,13 @@ int aa_radio_launch_open(struct aa_radio_launch *l,const struct aa_radio_launch_
     map[0]=0;map[1]=1;map[2]=2;map[3]=source;
     for(i=0;i<3;i++)map[4+i]=p[i][1];
     map[7]=p[3][0];
+    l->failure_stage=9;
     l->pid=spawn_mapped(a,map);
     if(l->pid<=0)goto done;
     for(i=0;i<3;i++){out[i]=p[i][0];p[i][0]=-1;}
-    l->watchdog=p[3][1];p[3][1]=-1;rc=0;
+    l->watchdog=p[3][1];p[3][1]=-1;rc=0;l->failure_stage=0;
 done:
+    if(rc)l->failure_errno=errno;
     if(source>=3)close(source);
     for(i=0;i<4;i++)for(j=0;j<2;j++)close_fd(&p[i][j]);
     return rc;

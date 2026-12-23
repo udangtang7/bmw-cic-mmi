@@ -4,6 +4,7 @@
 #include "cic/usb_rtl8821cu_qnx.h"
 #include "radio_owner_lock.h"
 #include "radio_diag.h"
+#include "radio_local_fd.h"
 #include "bt_pair_store.h"
 #include <poll.h>
 #include <errno.h>
@@ -149,8 +150,6 @@ int main(int argc,char **argv)
     struct sigaction action;
     int fds[3],i,rc=1,lock=-1;
     unsigned wd;
-    int wdflags;
-    struct stat wstat;
     memset(fds,0xff,sizeof fds);
     memset(&c,0,sizeof(c));memset(&pool,0,sizeof(pool));memset(&action,0,sizeof(action));
     if(configure(&c,argc,argv,fds)){
@@ -160,8 +159,7 @@ int main(int argc,char **argv)
     if(argc==14){
         if(integer(argv[12],65535,&wd)||wd<3||wd==(unsigned)fds[0]||
            wd==(unsigned)fds[1]||wd==(unsigned)fds[2]||!argv[13][0]||
-           fstat((int)wd,&wstat)||!S_ISFIFO(wstat.st_mode)||
-           (wdflags=fcntl((int)wd,F_GETFL,0))<0||(wdflags&O_ACCMODE)!=O_RDONLY||
+           !radio_local_input((int)wd)||
            fcntl((int)wd,F_SETFD,FD_CLOEXEC)<0)return 2;
         watchdog=(int)wd;
     }

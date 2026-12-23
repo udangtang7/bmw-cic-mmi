@@ -242,7 +242,7 @@ static void *worker(void *arg)
         enum aa_wl_error err=AA_WL_CONFIG;
         struct aa_radio_launch child;
         int endpoints[3],started=0;
-        child.pid=-1;child.watchdog=-1;
+        child.pid=-1;child.watchdog=-1;child.failure_stage=0;child.failure_errno=0;
         if(radio->provider){
             st("Starting wireless radio...");
             if(!radio_guard(NULL)){
@@ -272,7 +272,7 @@ static void *worker(void *arg)
         }
         goto launch_done;
 launch_failed:
-        snprintf(g_result,sizeof g_result,"Wireless radio launcher failed");
+        snprintf(g_result,sizeof g_result,"Radio start failed (step %d, errno %d)",child.failure_stage,child.failure_errno);
         st("Wireless connection failed");
 launch_done:
         if(g_auto_monitor){aa_usb_close();g_auto_monitor=0;}

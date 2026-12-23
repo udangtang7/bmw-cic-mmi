@@ -1,6 +1,7 @@
 /* Standalone single-threaded supervisor; no HMI or radio/protocol objects. */
 #include "radio_owner_lock.h"
 #include "radio_diag.h"
+#include "radio_local_fd.h"
 #include <errno.h>
 #include <limits.h>
 #include <poll.h>
@@ -97,7 +98,7 @@ static int entropy_open(const char *arg,const char *lock_path)
     }else{
         if(uint_arg(arg,65535,&n)||n<3)return -1;
         fd=(int)n;
-        if(fstat(fd,&s)||(!S_ISFIFO(s.st_mode)&&!S_ISSOCK(s.st_mode)))return -1;
+        if(!radio_local_input(fd))return -1;
     }
     if(nonblocking(fd)||cloexec(fd)){close(fd);return -1;}
     return fd;
@@ -152,7 +153,8 @@ static int provider_free(int lock)
 }
 static int make_pair(int p[2],int pipe_only)
 {
-    if(pipe_only?pipe(p):socketpair(AF_UNIX,SOCK_STREAM,0,p))return -1;
+    (void)pipe_only;
+    if(socketpair(AF_UNIX,SOCK_STREAM,0,p))return -1;
     if(cloexec(p[0])||cloexec(p[1])){
         close(p[0]);close(p[1]);p[0]=p[1]=-1;return -1;
     }
@@ -271,7 +273,7 @@ static int hmi_mode(int argc,char **argv,long maxfd)
     int p[2][2]={{-1,-1},{-1,-1}};
     unsigned char pool[SEED_BYTES];
     char texts[4][16],*provider[15];
-    struct stat st;struct children c;memset(&c,0,sizeof(c));
+    struct children c;memset(&c,0,sizeof(c));
     memset(pool,0,sizeof(pool));
     if(argc!=17||!secure_executable(argv[2])||argv[3][0]!='/')return 2;
     system_entropy=!strcmp(argv[4],"system");
@@ -282,19 +284,10 @@ static int hmi_mode(int argc,char **argv,long maxfd)
         if(v<3||v>=(unsigned long)maxfd)return 2;
         f[i]=(int)v;
         for(j=0;j<i;j++)if(f[j]==f[i])return 2;
-        if(fstat(f[i],&st)||cloexec(f[i]))return 2;
-        if((i==0&&S_ISSOCK(st.st_mode))||(i>=1&&i<=3)){
-            struct sockaddr_storage peer;socklen_t n=sizeof(peer),tn;int type;
-            memset(&peer,0,sizeof(peer));tn=sizeof(type);
-            if(getpeername(f[i],(struct sockaddr *)&peer,&n)||n<2||peer.ss_family!=AF_UNIX||
-               getsockopt(f[i],SOL_SOCKET,SO_TYPE,&type,&tn)||tn!=sizeof(type)||type!=SOCK_STREAM)return 2;
-        }
+        if(cloexec(f[i]))return 2;
+        if(i>=1&&i<=3){if(!radio_local_stream(f[i]))return 2;}
+        else if(!radio_local_input(f[i]))return 2;
     }
-    if(fstat(f[0],&st)||(!S_ISSOCK(st.st_mode)&&
-       (!S_ISFIFO(st.st_mode)||(fcntl(f[0],F_GETFL,0)&O_ACCMODE)!=O_RDONLY)))return 2;
-    if(system_entropy&&(!S_ISFIFO(st.st_mode)||(fcntl(f[0],F_GETFL,0)&O_ACCMODE)!=O_RDONLY))return 2;
-    if(fstat(f[4],&st)||!S_ISFIFO(st.st_mode)||
-       (fcntl(f[4],F_GETFL,0)&O_ACCMODE)!=O_RDONLY)return 2;
     hmi_watchdog=f[4];
     lock=radio_lock_open(argv[3],0);
     if(lock<0||!provider_free(lock)||stopped||hmi_gone())goto done;

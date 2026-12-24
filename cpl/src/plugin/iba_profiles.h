@@ -780,6 +780,50 @@ static const IbaSigFix kSigFix1123Q[] = {
     {0x0820cbe0UL, {0xe6,0x2f,0x22,0x4f,0xf3,0x6e,0x03,0xd1,0x0b,0x41,0x0c,0x74,0xe3,0x6f,0x26,0x4f,0x0b,0x00,0xf6,0x6e,0x10,0x49,0xd6,0x08,0x86,0x2f,0x96,0x2f,0xa6,0x2f,0xe6,0x2f}},
 };
 
+/* Build 38 profile and HMI companion rows from wdijahah/bmw-cic-mmi 2026.12.19-pr2 (63fe5dd). */
+/* F-series M11482A: CIC_L6_1107_Release B1107-501-1123O Build 38 - Rev:68790(+LC)  2011/11/25 16:38:30 */
+/* Ported from B1107-501-1123S (Build 46); all 47 fingerprints also match AAPlugin's hmi_profile.py (data shift
+ * +0x3ec vs 9283417A). Code below 0x082c3000 sits where 9283417A has it, so the first four rows keep its addresses
+ * (addListener: 0x54ec after 0x082bcc5c, which AAPlugin's hmi_profile.py also places there). The same rows were
+ * proposed in PR #131. Not tested in a car. */
+static const IbaXlat kXlat1123O[] = {
+    {0x08201c58UL, 0x08201c58UL},
+    {0x0820cbe0UL, 0x0820cbe0UL},
+    {0x082c2148UL, 0x082c2148UL},
+    {0x082c2268UL, 0x082c2268UL},
+    {0x08ae34e4UL, 0x08ae35d0UL},
+    {0x08aec82cUL, 0x08aec918UL},
+    {0x08aecd98UL, 0x08aece84UL},
+    {0x08aecdf4UL, 0x08aecee0UL},
+    {0x08af0210UL, 0x08af02fcUL},
+    {0x08af0278UL, 0x08af0364UL},
+    {0x08b9358cUL, 0x08b93678UL},
+    {0x08b935dcUL, 0x08b936c8UL},
+    {0x08b9d1b0UL, 0x08b9d29cUL},
+    {0x08b9d308UL, 0x08b9d3f4UL},
+    {0x08b9d460UL, 0x08b9d54cUL},
+    {0x08ba0b60UL, 0x08ba0c4cUL},
+    {0x08ba0bb0UL, 0x08ba0c9cUL},
+    {0x08d1a2fcUL, 0x08d1a3e8UL},
+    {0x08d1ae64UL, 0x08d1af50UL},
+    {0x08d1b368UL, 0x08d1b454UL},
+    {0x08d1b450UL, 0x08d1b53cUL},
+    {0x08d1ef70UL, 0x08d1f05cUL},
+    {0x08d1f8c4UL, 0x08d1f9b0UL},
+    {0x08d5c528UL, 0x08d5c614UL}, /* ProcUnit: the second kPuSig copy */
+    {0x08d5f9a4UL, 0x08d5fa90UL},
+    {0x08d5fce4UL, 0x08d5fdd0UL},
+    {0x08d6ebbcUL, 0x08d6eca8UL},
+    {0x08d6ed6cUL, 0x08d6ee58UL},
+    {0x091fda28UL, 0x091fde14UL}, /* s_videoLayerEnablingCounter: read out of the layer helper's code */
+    {0x0920cbbcUL, 0x0920cfa8UL},
+    {0x0922d2b8UL, 0x0922d6a4UL},
+};
+static const IbaSigFix kSigFix1123O[] = {
+    {0x08201c58UL, {0xe6,0x2f,0x22,0x4f,0xf3,0x6e,0x04,0xd1,0x12,0x24,0x04,0xd1,0x0b,0x41,0x04,0x74,0xe3,0x6f,0x26,0x4f,0x0b,0x00,0xf6,0x6e,0x44,0xe7,0x22,0x09,0x08,0x1f,0x20,0x08}},
+    {0x0820cbe0UL, {0xe6,0x2f,0x22,0x4f,0xf3,0x6e,0x03,0xd1,0x0b,0x41,0x0c,0x74,0xe3,0x6f,0x26,0x4f,0x0b,0x00,0xf6,0x6e,0xf4,0x45,0xd6,0x08,0x86,0x2f,0x96,0x2f,0xa6,0x2f,0xe6,0x2f}},
+};
+
 /* E-series 2009/11: CIC_L6_Release B1003-500-0947B Build 51 - Rev:34870(+LC)  2009/11/13 10:23:35 */
 /* SP-Daten programs 9223276A / 81A / 83A / 85A and 9246341A / 43A / 45A: one code, three files that differ only
  * in two PT_LOAD p_paddr words. Placed by hand against B1009-500-1019C (tools/hmi_profile.py --pin), each row by
@@ -864,4 +908,5 @@ static const IbaProfile kIbaProfiles[] = {
     {"B1107-501-1123I (Build 23)", kXlat1123I, IBA_N(kXlat1123I), kSigFix1123I, IBA_N(kSigFix1123I)},
     {"B1107-501-1123Q (Build 41)", kXlat1123Q, IBA_N(kXlat1123Q), kSigFix1123Q, IBA_N(kSigFix1123Q)},
     {"B1003-500-0947B (Build 51)", kXlat0947B, IBA_N(kXlat0947B), kSigFix0947B, IBA_N(kSigFix0947B), -8, -1},
+    {"B1107-501-1123O (Build 38)", kXlat1123O, IBA_N(kXlat1123O), kSigFix1123O, IBA_N(kSigFix1123O), 0, 0},
 };

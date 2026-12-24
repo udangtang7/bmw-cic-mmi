@@ -291,6 +291,76 @@ static const IbaSigFix kSigFixF10[] = {
     {0x0820cbe0UL, {0xe6,0x2f,0x22,0x4f,0xf3,0x6e,0x03,0xd1,0x0b,0x41,0x0c,0x74,0xe3,0x6f,0x26,0x4f,0x0b,0x00,0xf6,0x6e,0x48,0x35,0xd6,0x08,0x86,0x2f,0x96,0x2f,0xa6,0x2f,0xe6,0x2f}},
 };
 
+/* F-series M11482A: CIC_L6_1107_Release B1107-501-1123O Build 38 - Rev:68790(+LC)  2011/11/25 16:38:30 */
+/* Generated with aa/tools/hmi_profile.py for this branch's 47 fingerprints (HmiMain SHA256
+ * 68444f1a..., data shift +0x3ec). Exclude the two PTT range limits, which are not addresses
+ * passed to iba_a(). All 31 common rows and both fixes match josemalm32/bmw-cic-androidauto
+ * a0932cfcdbec76ad172826e715d955335bc6f555 (release/1.1.4, 24 fingerprints). */
+static const IbaXlat kXlat1123O[] = {
+    {0x08201c58UL, 0x08201c58UL},
+    {0x0820cbe0UL, 0x0820cbe0UL},
+    {0x082bcc2cUL, 0x082bcc2cUL},
+    {0x082bcc5cUL, 0x082bcc5cUL},
+    {0x082c2148UL, 0x082c2148UL},
+    {0x082c2268UL, 0x082c2268UL},
+    {0x08938a00UL, 0x08938ae0UL},
+    {0x08938b60UL, 0x08938c40UL},
+    {0x08add9d4UL, 0x08addac0UL},
+    {0x08ae34e4UL, 0x08ae35d0UL},
+    {0x08aec82cUL, 0x08aec918UL},
+    {0x08aecd98UL, 0x08aece84UL},
+    {0x08aecdf4UL, 0x08aecee0UL},
+    {0x08af0210UL, 0x08af02fcUL},
+    {0x08af0278UL, 0x08af0364UL},
+    {0x08b64d18UL, 0x08b64e04UL},
+    {0x08b65790UL, 0x08b6587cUL},
+    {0x08b6964cUL, 0x08b69738UL},
+    {0x08b9358cUL, 0x08b93678UL}, /* key getter, moves with the handler (signature checked) */
+    {0x08b935dcUL, 0x08b936c8UL}, /* key handler, N17CPxyCECenterStack15CPushButtonSkip slot 8 */
+    {0x08b9d1b0UL, 0x08b9d29cUL},
+    {0x08b9d308UL, 0x08b9d3f4UL},
+    {0x08b9d460UL, 0x08b9d54cUL},
+    {0x08ba0b60UL, 0x08ba0c4cUL}, /* key getter, moves with the handler (signature checked) */
+    {0x08ba0bb0UL, 0x08ba0c9cUL}, /* key handler, N22CPxyControlElementsMFL14CSearchSwitch1 slot 8 */
+    {0x08ce0fc4UL, 0x08ce10b0UL},
+    {0x08ce111cUL, 0x08ce1208UL},
+    {0x08ce135cUL, 0x08ce1448UL},
+    {0x08ce160cUL, 0x08ce16f8UL},
+    {0x08ce328cUL, 0x08ce3378UL},
+    {0x08ce354cUL, 0x08ce3638UL},
+    {0x08ce3704UL, 0x08ce37f0UL},
+    {0x08ce40e4UL, 0x08ce41d0UL},
+    {0x08ce42c0UL, 0x08ce43acUL},
+    {0x08ce4408UL, 0x08ce44f4UL},
+    {0x08ce464cUL, 0x08ce4738UL},
+    {0x08ce4890UL, 0x08ce497cUL},
+    {0x08ce48e0UL, 0x08ce49ccUL},
+    {0x08d1a2fcUL, 0x08d1a3e8UL},
+    {0x08d1ae64UL, 0x08d1af50UL},
+    {0x08d1b368UL, 0x08d1b454UL},
+    {0x08d1b450UL, 0x08d1b53cUL},
+    {0x08d1ef70UL, 0x08d1f05cUL},
+    {0x08d1f164UL, 0x08d1f250UL},
+    {0x08d1f8c4UL, 0x08d1f9b0UL},
+    {0x08d5c528UL, 0x08d5c614UL},
+    {0x08d5f9a4UL, 0x08d5fa90UL},
+    {0x08d5fce4UL, 0x08d5fdd0UL},
+    {0x08d60098UL, 0x08d60184UL},
+    {0x08d6ebbcUL, 0x08d6eca8UL},
+    {0x08d6ed6cUL, 0x08d6ee58UL},
+    {0x091fda28UL, 0x091fde14UL}, /* data (static, not verifiable by type) */
+    {0x09207650UL, 0x09207a3cUL}, /* vtable N18CPxyAuxiliaryInput16CSelectVideoFileE */
+    {0x0920cbbcUL, 0x0920cfa8UL}, /* vtable N20CPxyConnectionMaster24CBuildHighSyncConnectionE */
+    {0x0922767cUL, 0x09227a68UL}, /* vtable N25CPxyVideoConnectionMaster22CRemoveVideoConnectionE */
+    {0x092276c0UL, 0x09227aacUL}, /* vtable N25CPxyVideoConnectionMaster21CBuildVideoConnectionE */
+    {0x09227ab4UL, 0x09227ea0UL}, /* vtable N13CPxyVideoSink11CStartVideoE */
+    {0x0922d2b8UL, 0x0922d6a4UL}, /* vtable 16CHmiExecutorTask */
+};
+static const IbaSigFix kSigFix1123O[] = {
+    {0x08201c58UL, {0xe6,0x2f,0x22,0x4f,0xf3,0x6e,0x04,0xd1,0x12,0x24,0x04,0xd1,0x0b,0x41,0x04,0x74,0xe3,0x6f,0x26,0x4f,0x0b,0x00,0xf6,0x6e,0x44,0xe7,0x22,0x09,0x08,0x1f,0x20,0x08}},
+    {0x0820cbe0UL, {0xe6,0x2f,0x22,0x4f,0xf3,0x6e,0x03,0xd1,0x0b,0x41,0x0c,0x74,0xe3,0x6f,0x26,0x4f,0x0b,0x00,0xf6,0x6e,0xf4,0x45,0xd6,0x08,0x86,0x2f,0x96,0x2f,0xa6,0x2f,0xe6,0x2f}},
+};
+
 #define IBA_N(a) (sizeof(a) / sizeof((a)[0]))
 static const IbaProfile kIbaProfiles[] = {
     {"9283417A (E9x)", 0, 0, 0, 0},
@@ -298,4 +368,5 @@ static const IbaProfile kIbaProfiles[] = {
     {"B1107-501-1123S (F30 Rev 76617)", kXlatF30, IBA_N(kXlatF30), kSigFixF30, IBA_N(kSigFixF30)},
     {"B1103-500-1048A (E9x LCI, C16A)", kXlatC16A, IBA_N(kXlatC16A), kSigFixC16A, IBA_N(kSigFixC16A)},
     {"B1107-501-1123B (F10 1107)", kXlatF10, IBA_N(kXlatF10), kSigFixF10, IBA_N(kSigFixF10)},
+    {"B1107-501-1123O (Build 38)", kXlat1123O, IBA_N(kXlat1123O), kSigFix1123O, IBA_N(kSigFix1123O)},
 };

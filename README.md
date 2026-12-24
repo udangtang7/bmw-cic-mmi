@@ -1,5 +1,8 @@
 # bmw-cic-mmi: Android Auto and CarPlay for the BMW CIC head unit
 
+> **TX10UB lab** · [Offline driver tests and optional read-only USB check](docs/tx10ub.md).
+> Wireless projection with TX10UB is unavailable. No vehicle installation package.
+>
 > **Experimental branch** · [Manual wireless Android Auto / CarPlay handoff](docs/single-dongle.md)
 > uses one RTL8821CU adapter. Build 38 profiles and manual wired AA selection included.
 > Offline tests only. No vehicle installer or confirmed wireless AA session on this branch.

@@ -61,6 +61,12 @@ operation. The descriptors in the tests were reconstructed from public
 information. Actual revision, endpoint intervals, SCO alternatives and
 ordering still need comparison. The parser deliberately rejects variations.
 
+If the active ID is absent, the probe also reports a cached `0bda:1a2b`
+descriptor as a possible driver disk. A [Linux user](https://forums.linuxmint.com/viewtopic.php?p=2749462)
+observed both IDs on one adapter. Other Realtek products share this ID, so
+it cannot identify a TX10UB. The probe never opens, ejects or switches the
+disk. The result stays 2. A disconnect loop does not identify its cause.
+
 ## Components under cpl/src/tx10ub
 
 - `tx_usb` checks the 273-byte configuration. It separates HCI interface 0

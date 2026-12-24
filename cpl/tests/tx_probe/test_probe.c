@@ -1,13 +1,30 @@
 /* Compile with -Icpl/tests/tx_probe -Icpl/src/tx10ub and tx_usb.c, no libusb. */
 #include <assert.h>
+#include <stdio.h>
+#include <string.h>
+
+static int storage_hints;
+
+static int probe_puts(const char *s)
+{
+    if (strstr(s, "0bda:1a2b")) {
+        assert(strstr(s, "possible storage mode") && strstr(s, "not unique"));
+        ++storage_hints;
+    }
+    return puts(s);
+}
+
+#define puts probe_puts
 #define main tx_probe_main
 #include "../../../tools/tx10ub/probe.c"
 #undef main
+#undef puts
 
 enum scenario {
     MATCH, CHANGED_ID, SHORT_DEVICE, TIMEOUT, BAD_LENGTH, CHANGED_HEADER,
     BAD_ENDPOINT, SHORT_CONFIG, ABSENT, DUPLICATE, WRONG_SPEED, OPEN_ERROR,
-    LIST_ERROR, INIT_ERROR
+    LIST_ERROR, INIT_ERROR, STORAGE_ONLY, STORAGE_WITH_TARGET, STORAGE_UNREADABLE,
+    OTHER_REALTEK, OTHER_VENDOR
 };
 
 static enum scenario scenario;
@@ -42,7 +59,10 @@ ssize_t libusb_get_device_list(libusb_context *ctx, libusb_device ***list)
     assert(ctx == &context);
     if (scenario == LIST_ERROR) return -1;
     *list = devices;
-    return scenario == DUPLICATE ? 3 : (scenario == ABSENT ? 1 : 2);
+    if (scenario == ABSENT || scenario == STORAGE_ONLY || scenario == STORAGE_UNREADABLE ||
+        scenario == OTHER_REALTEK || scenario == OTHER_VENDOR)
+        return 1;
+    return scenario == DUPLICATE ? 3 : 2;
 }
 
 void libusb_free_device_list(libusb_device **list, int unref)
@@ -53,6 +73,13 @@ void libusb_free_device_list(libusb_device **list, int unref)
 
 int libusb_get_device_descriptor(libusb_device *dev, struct libusb_device_descriptor *d)
 {
+    if (dev == &other && (scenario == STORAGE_ONLY || scenario == STORAGE_WITH_TARGET ||
+                         scenario == STORAGE_UNREADABLE || scenario == OTHER_REALTEK ||
+                         scenario == OTHER_VENDOR)) {
+        d->idVendor = scenario == OTHER_VENDOR ? 0x1234 : 0x0bda;
+        d->idProduct = scenario == OTHER_REALTEK ? 0x1a2c : 0x1a2b;
+        return scenario == STORAGE_UNREADABLE ? -1 : 0;
+    }
     d->idVendor = TX_USB_VID;
     d->idProduct = dev == &other ? TX_USB_PID + 1 : TX_USB_PID;
     return 0;
@@ -108,8 +135,10 @@ static void check(enum scenario which, int result, int count)
 {
     char *argv[] = {"probe", "--device", NULL};
     scenario = which;
+    storage_hints = 0;
     inits = exits = frees = opens = closes = reads = 0;
     assert(tx_probe_main(2, argv) == result);
+    assert(storage_hints == (which == STORAGE_ONLY));
     assert(inits == 1 && exits == (which != INIT_ERROR));
     assert(frees == (which != INIT_ERROR && which != LIST_ERROR));
     assert(opens == (count || which == OPEN_ERROR));
@@ -136,6 +165,11 @@ int main(void)
     check(OPEN_ERROR, PROBE_IO, 0);
     check(LIST_ERROR, PROBE_IO, 0);
     check(INIT_ERROR, PROBE_IO, 0);
-    puts("PASS TX10UB fake libusb probe, 14 device scenarios plus fixture and usage");
+    check(STORAGE_ONLY, PROBE_ABSENT, 0);
+    check(STORAGE_WITH_TARGET, PROBE_OK, 3);
+    check(STORAGE_UNREADABLE, PROBE_ABSENT, 0);
+    check(OTHER_REALTEK, PROBE_ABSENT, 0);
+    check(OTHER_VENDOR, PROBE_ABSENT, 0);
+    puts("PASS TX10UB fake libusb probe, 19 device scenarios plus fixture and usage");
     return 0;
 }

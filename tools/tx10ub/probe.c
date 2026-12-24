@@ -89,6 +89,7 @@ static int probe(void)
     libusb_device_handle *handle = NULL;
     ssize_t i, n;
     int rc = PROBE_IO;
+    int possible_storage = 0;
     int err = libusb_init(&ctx);
     if (err < 0) {
         fprintf(stderr, "libusb initialization failed (%s).\n", libusb_error_name(err));
@@ -103,8 +104,13 @@ static int probe(void)
         struct libusb_device_descriptor d;
         /* libusb's cached descriptors suffice to narrow the selection.
          * Never open an unrelated handle, and never choose between matches. */
-        if (libusb_get_device_descriptor(list[i], &d) != 0 ||
-            d.idVendor != TX_USB_VID || d.idProduct != TX_USB_PID)
+        if (libusb_get_device_descriptor(list[i], &d) != 0)
+            continue;
+        /* Several Realtek adapters expose a driver disk with this shared
+         * ID. It is only a hint. Never open it or request a mode switch. */
+        if (d.idVendor == 0x0bda && d.idProduct == 0x1a2b)
+            possible_storage = 1;
+        if (d.idVendor != TX_USB_VID || d.idProduct != TX_USB_PID)
             continue;
         if (match) {
             fputs("Multiple 3625:010b devices. Attach only one to check it.\n", stderr);
@@ -115,6 +121,9 @@ static int probe(void)
     }
     if (!match) {
         puts("No 3625:010b device detected. No hardware tested.");
+        if (possible_storage)
+            puts("Saw 0bda:1a2b (possible storage mode). This ID is not unique to TX10UB. "
+                 "No storage device was opened or switched.");
         rc = PROBE_ABSENT;
         goto done;
     }

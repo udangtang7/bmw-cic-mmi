@@ -92,6 +92,10 @@ struct bt_stack {
     struct bt_sdp_service service;
     uint8_t approved_peer[6];
     int authenticated, encrypted, service_used;
+#ifdef CIC_AA_HEADSET_TRIGGER
+    uint16_t aa_query_cid, aa_dial_cid;
+    int aa_trigger_started, aa_notified;
+#endif
     char local_name[64];
     char state_dir[256];
 
@@ -391,6 +395,25 @@ static int acl_tx_l2cap(void *user, const uint8_t *pdu, size_t len)
 
 /* ---- RFCOMM + L2CAP callbacks ---- */
 
+#ifdef CIC_AA_HEADSET_TRIGGER
+static int aa_trigger(const struct bt_stack *bt)
+{
+    return bt->generic_service && bt_sdp_aa_trigger(&bt->service);
+}
+
+/* DISC, L2CAP teardown, encryption loss and ACL disconnect can all be
+ * delivered for the same projection. The provider owns just one session. */
+static int aa_claim_close(struct bt_stack *bt)
+{
+    if (!aa_trigger(bt))
+        return 1;
+    if (!bt->rfcomm_handed_out || bt->aa_notified)
+        return 0;
+    bt->aa_notified = 1;
+    return 1;
+}
+#endif
+
 static int service_peer_ready(const struct bt_stack *bt)
 {
     return !bt->generic_service ||
@@ -425,6 +448,12 @@ static void rfcomm_drop(struct bt_stack *bt)
 static void service_revoke(struct bt_stack *bt)
 {
     int handed = bt->rfcomm_handed_out;
+#ifdef CIC_AA_HEADSET_TRIGGER
+    handed = handed && aa_claim_close(bt);
+    bt->aa_query_cid = bt->aa_dial_cid = 0;
+    if (aa_trigger(bt))
+        bt->sdp_cid = 0;
+#endif
     bt->authenticated = bt->encrypted = 0;
     rfcomm_drop(bt);
     bt->rfcomm_cid = 0;
@@ -449,6 +478,10 @@ static void on_rfcomm_ready(void *user, struct cp_stream *stream)
 static void on_rfcomm_closed(void *user)
 {
     struct bt_stack *bt = user;
+#ifdef CIC_AA_HEADSET_TRIGGER
+    if (!aa_claim_close(bt))
+        return;
+#endif
     if (bt->cfg.on_rfcomm_closed)
         bt->cfg.on_rfcomm_closed(bt->cfg.user, bt->peer_mac);
 }
@@ -456,7 +489,19 @@ static void on_rfcomm_closed(void *user)
 static void on_l2cap_open(void *user, uint16_t lcid, uint16_t psm, int initiator)
 {
     struct bt_stack *bt = user;
-    if (bt->generic_service && (initiator || (psm == BT_L2CAP_PSM_RFCOMM &&
+    int deny_initiator = initiator;
+#ifdef CIC_AA_HEADSET_TRIGGER
+    /* Only two specific outbound CIDs can be used, and only for the
+     * encrypted, pre-approved phone. An incoming projection wins a race. */
+    if (initiator && lcid && aa_trigger(bt) && service_peer_ready(bt) &&
+        !bt->service_used && !bt->rfcomm_cid && !bt->stop) {
+        if ((psm == BT_L2CAP_PSM_SDP && lcid == bt->aa_query_cid && !bt->sdp_cid) ||
+            (psm == BT_L2CAP_PSM_RFCOMM && lcid == bt->aa_dial_cid &&
+             bt->target_rfcomm_ch > 0 && bt->target_rfcomm_ch <= 30))
+            deny_initiator = 0;
+    }
+#endif
+    if (bt->generic_service && (deny_initiator || (psm == BT_L2CAP_PSM_RFCOMM &&
         (!service_peer_ready(bt) || bt->service_used || bt->rfcomm_cid || bt->nretired >= RETIRED_MAX)))) {
         bt_l2cap_disconnect(bt->l2cap, lcid);
         return;
@@ -464,9 +509,15 @@ static void on_l2cap_open(void *user, uint16_t lcid, uint16_t psm, int initiator
     if (psm == BT_L2CAP_PSM_SDP && initiator) {
         uint8_t req[64];
         bt->sdp_cid = lcid;
-        size_t n = bt_sdp_client_build_iap2_req(++bt->sdp_tid, req, sizeof(req));
+        size_t n;
+#ifdef CIC_AA_HEADSET_TRIGGER
+        if (aa_trigger(bt))
+            n = bt_sdp_client_build_hsp_ag_req(++bt->sdp_tid, req, sizeof(req));
+        else
+#endif
+            n = bt_sdp_client_build_iap2_req(++bt->sdp_tid, req, sizeof(req));
         if (n > 0) {
-            LOGI(TAG, "querying iPhone SDP for iAP2 RFCOMM channel");
+            LOGI(TAG, "querying peer SDP for RFCOMM channel");
             (void)bt_l2cap_send(bt->l2cap, lcid, req, n);
         }
     } else if (psm == BT_L2CAP_PSM_RFCOMM) {
@@ -478,11 +529,18 @@ static void on_l2cap_open(void *user, uint16_t lcid, uint16_t psm, int initiator
         rfcomm_drop(bt);
         bt->iap2_open_at = 0;
         bt->rfcomm_cid = lcid;
-        bt->rfcomm = bt->generic_service
-            ? bt_rfcomm_create_responder(bt->service.channel, &rops)
-            : bt_rfcomm_create(initiator, &rops);
+#ifdef CIC_AA_HEADSET_TRIGGER
+        if (aa_trigger(bt)) {
+            bt->aa_dial_cid = 0;
+            bt->rfcomm = bt_rfcomm_create_aa_trigger(initiator, bt->service.channel,
+                                                      BT_AA_HSP_CHANNEL, &rops);
+        } else
+#endif
+            bt->rfcomm = bt->generic_service
+                ? bt_rfcomm_create_responder(bt->service.channel, &rops)
+                : bt_rfcomm_create(initiator, &rops);
         if (bt->rfcomm && initiator && bt->target_rfcomm_ch > 0) {
-            LOGI(TAG, "opening RFCOMM to iPhone channel %d", bt->target_rfcomm_ch);
+            LOGI(TAG, "opening RFCOMM to peer channel %d", bt->target_rfcomm_ch);
             (void)bt_rfcomm_connect(bt->rfcomm, (uint8_t)bt->target_rfcomm_ch);
         }
     }
@@ -492,6 +550,20 @@ static void on_l2cap_data(void *user, uint16_t lcid, uint16_t psm, const uint8_t
 {
     struct bt_stack *bt = user;
     if (psm == BT_L2CAP_PSM_SDP) {
+#ifdef CIC_AA_HEADSET_TRIGGER
+        if (aa_trigger(bt) && lcid && lcid == bt->aa_query_cid) {
+            int ch = -1;
+            if (lcid == bt->sdp_cid && service_peer_ready(bt) && !bt->stop)
+                ch = bt_sdp_client_parse_hsp_ag(data, len, bt->sdp_tid);
+            bt->aa_query_cid = bt->sdp_cid = 0;
+            bt_l2cap_disconnect(bt->l2cap, lcid);
+            if (ch > 0 && ch <= 30 && !bt->rfcomm && !bt->rfcomm_cid && !bt->service_used) {
+                bt->target_rfcomm_ch = ch;
+                bt->aa_dial_cid = bt_l2cap_connect(bt->l2cap, BT_L2CAP_PSM_RFCOMM);
+            }
+            return;
+        }
+#endif
         if (!bt->generic_service && lcid == bt->sdp_cid && len > 0 && data[0] == 0x07u) {
             int ch = bt_sdp_client_parse_rfcomm_ch(data, len);
             LOGI(TAG, "SDP client found iPhone iAP2 RFCOMM channel=%d", ch);
@@ -523,6 +595,20 @@ static void on_l2cap_data(void *user, uint16_t lcid, uint16_t psm, const uint8_t
 static void on_l2cap_close(void *user, uint16_t lcid, uint16_t psm)
 {
     struct bt_stack *bt = user;
+#ifdef CIC_AA_HEADSET_TRIGGER
+    if (aa_trigger(bt)) {
+        if (lcid == bt->aa_query_cid) bt->aa_query_cid = 0;
+        if (lcid == bt->aa_dial_cid) bt->aa_dial_cid = 0;
+        if (psm == BT_L2CAP_PSM_RFCOMM && lcid && lcid == bt->rfcomm_cid) {
+            int notify = aa_claim_close(bt);
+            bt->rfcomm_cid = 0;
+            rfcomm_drop(bt);
+            if (notify && bt->cfg.on_rfcomm_closed)
+                bt->cfg.on_rfcomm_closed(bt->cfg.user, bt->peer_mac);
+            return;
+        }
+    }
+#endif
     if (psm == BT_L2CAP_PSM_RFCOMM && lcid == bt->rfcomm_cid) {
         bt->rfcomm_cid = 0;
         if (bt->rfcomm)
@@ -535,6 +621,11 @@ static void on_l2cap_close(void *user, uint16_t lcid, uint16_t psm)
 static void reset_link_state(struct bt_stack *bt)
 {
     int had_rf = bt->rfcomm != NULL;
+#ifdef CIC_AA_HEADSET_TRIGGER
+    had_rf = had_rf && aa_claim_close(bt);
+    bt->aa_query_cid = bt->aa_dial_cid = 0;
+    bt->aa_trigger_started = 0;
+#endif
     char peer[18];
     snprintf(peer, sizeof(peer), "%s", bt->peer_mac);
     bt->connected = 0;
@@ -619,7 +710,7 @@ static void handle_hci_event(struct bt_stack *bt, const uint8_t *evt, size_t len
             LOGW(TAG, "BT connection to %s failed (status=0x%02x)", m, (unsigned)status);
             if (!bt->connected)
                 bt->outgoing = 0;
-            if (ours && !bt->connected)
+            if (ours && !bt->connected && !bt->generic_service)
                 bt->page_at = mono_ms() + (++bt->page_fails <= PAGE_OFTEN ? PAGE_AGAIN_MS : PAGE_SELDOM_MS);
             return;
         }
@@ -686,6 +777,13 @@ static void handle_hci_event(struct bt_stack *bt, const uint8_t *evt, size_t len
         if (status == 0 && p[3] != 0 && bt->connected && handle == bt->acl_handle && bt->l2cap) {
             LOGI(TAG, "BT link encrypted (handle=0x%04x)", (unsigned)handle);
             bt->encrypted = 1;
+#ifdef CIC_AA_HEADSET_TRIGGER
+            if (aa_trigger(bt) && service_peer_ready(bt) && !bt->aa_trigger_started &&
+                !bt->rfcomm && !bt->service_used && !bt->stop) {
+                bt->aa_trigger_started = 1;
+                bt->aa_query_cid = bt_l2cap_connect(bt->l2cap, BT_L2CAP_PSM_SDP);
+            }
+#endif
             if (!bt->generic_service && !bt->rfcomm) /* our own connection: now; the phone's: it may open iAP2 itself first */
                 bt->iap2_open_at = mono_ms() + (bt->outgoing ? 0 : IAP2_OPEN_AFTER_MS);
         } else {
@@ -1028,6 +1126,13 @@ static struct bt_stack *stack_start(struct bt_hci_usb *usb, const struct bt_stac
         bt_stack_stop(bt);
         return NULL;
     }
+#ifdef CIC_AA_HEADSET_TRIGGER
+    if (aa_trigger(bt)) {
+        pthread_mutex_lock(&bt->link_lock);
+        (void)bt_stack_page_bonded(bt, 0);
+        pthread_mutex_unlock(&bt->link_lock);
+    }
+#endif
     return bt;
 
 fail:
@@ -1110,12 +1215,23 @@ int bt_stack_page_bonded(struct bt_stack *bt, int force)
 {
     uint8_t target[6];
     int found = 0;
-    if (!bt || bt->generic_service || bt->connected || bt->paging)
+    if (!bt || bt->connected || bt->paging)
         return -1;
+#ifdef CIC_AA_HEADSET_TRIGGER
+    if (bt->generic_service && (!aa_trigger(bt) || force || bt->service_used || bt->stop))
+        return -1;
+#else
+    if (bt->generic_service)
+        return -1;
+#endif
     pthread_mutex_lock(&bt->lock);
     bt->page_force = force;
     for (int n = 0; n < bt->nbonds && !found; n++) { /* each phone in turn, when the one before did not answer */
         int i = (n + bt->page_fails) % bt->nbonds;
+#ifdef CIC_AA_HEADSET_TRIGGER
+        if (bt->generic_service && memcmp(bt->bonds[i].addr, bt->approved_peer, 6))
+            continue;
+#endif
         if (!force && bt->bonds[i].manual_disconnect)
             continue;
         memcpy(target, bt->bonds[i].addr, 6);
@@ -1136,9 +1252,7 @@ int bt_stack_page_bonded(struct bt_stack *bt, int force)
     p[12] = 0x01; /* Allow role switch */
     bt->paging = 1;
     bt->outgoing = 1;
-    char m[18];
-    fmt_mac(target, m);
-    LOGI(TAG, "paging bonded iPhone %s", m);
+    LOGI(TAG, "paging bonded phone");
     if (hci_send_cmd(bt, HCI_OP_CREATE_CONN, p, sizeof(p)) != 0) {
         bt->paging = 0;
         bt->outgoing = 0;

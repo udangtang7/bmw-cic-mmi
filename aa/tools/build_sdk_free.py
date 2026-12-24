@@ -246,7 +246,7 @@ def main():
             ET.SubElement(root.find("models"),"raDataModel",id="247")
             ET.SubElement(root.find("models"),"raDataModel",id="248")
             components=root.find("hmiStates/hmiState/components")
-            ET.SubElement(components,"button",id="18",action="192",text="Connection: automatic",model="246")
+            ET.SubElement(components,"button",id="18",action="192",text="Connection: wireless" if args.single_dongle else "Connection: automatic",model="246")
             ET.SubElement(components,"button",id="19",action="193",text="Pair phone",model="247")
             ET.SubElement(components,"label",id="20",text="Pairing not active",model="248")
             xml.write(args.out/"AAPlugin.xml",encoding="utf-8",xml_declaration=True)

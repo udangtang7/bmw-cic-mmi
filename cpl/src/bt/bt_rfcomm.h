@@ -33,6 +33,16 @@ struct bt_rfcomm *bt_rfcomm_create(int initiator, const struct bt_rfcomm_ops *op
 /* Opt-in strict responder. Only the advertised channel (1..30) is accepted;
  * caller must enforce Bluetooth authentication and peer authorization. */
 struct bt_rfcomm *bt_rfcomm_create_responder(uint8_t channel, const struct bt_rfcomm_ops *ops);
+#ifdef CIC_AA_HEADSET_TRIGGER
+/* Experimental Android Auto mux. The caller must authenticate, encrypt and
+ * authorize the peer before opening the mux and keep that policy in force.
+ * Responder: accept the two advertised local channels. Initiator: call
+ * bt_rfcomm_connect() with the remote Audio Gateway channel learned from SDP.
+ * The headset DLC carries no app data. Only AA is exposed as a cp_stream. */
+struct bt_rfcomm *bt_rfcomm_create_aa_trigger(int initiator, uint8_t aa_channel,
+                                             uint8_t headset_channel,
+                                             const struct bt_rfcomm_ops *ops);
+#endif
 void bt_rfcomm_destroy(struct bt_rfcomm *rf);
 
 /* Initiator: opens multiplexer (DLCI 0) and then data channel (1..30). */

@@ -37,7 +37,8 @@ class Standalone(unittest.TestCase):
             fds = tuple(pair[0].fileno() for pair in pairs)
             args = [BUILD/"cic_radio_provider", *map(str, fds), "01:00:00:00:00:00",
                     "02:03:04:05:06:07", "4de17a0052cb11e6bdf40800200c9a66",
-                    "5", "CIC", "/test/fw", "/test/bonds", "5288"]
+                    "8" if json.loads((BUILD / "build-report.json").read_text()).get("aa_headset_trigger") else "5",
+                    "CIC", "/test/fw", "/test/bonds", "5288"]
             with subprocess.Popen(args, pass_fds=fds, stderr=subprocess.PIPE) as p:
                 try:
                     for pair in pairs:

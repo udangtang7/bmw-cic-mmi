@@ -142,11 +142,74 @@ static void bounded_retry(void)
     assert(aa_wl_feed(&b,request,4,4)<0 && b.error==AA_WL_SEQUENCE);
     creds_zero(&b);
 }
+static void direct_connect_status(void)
+{
+    struct aa_wl_bootstrap b;
+    struct captured a;
+    const unsigned char start_fail[]={0,2,0,7,24,1};
+    begin(&b,&a,0);
+    assert(aa_wl_feed(&b,connect_ok,sizeof connect_ok,1)<0 && b.error==AA_WL_SEQUENCE);
+    assert(a.count==1); creds_zero(&b);
+
+    begin(&b,&a,0);
+    assert(!aa_wl_feed(&b,request,sizeof request,1));
+    assert(aa_wl_feed(&b,start_fail,sizeof start_fail,2)<0 && b.error==AA_WL_PHONE_REJECTED);
+    assert(aa_wl_feed(&b,connect_ok,sizeof connect_ok,3)<0);
+    creds_zero(&b);
+
+    begin(&b,&a,0);
+    assert(!aa_wl_feed(&b,request,sizeof request,1));
+    assert(b.phase==AA_WL_WAIT_START && a.count==2 && a.bytes[1][3]==3);
+    assert(!aa_wl_feed(&b,connect_ok,sizeof connect_ok-1,2));
+    assert(b.phase==AA_WL_WAIT_START);
+#ifdef CIC_SINGLE_DONGLE
+    assert(aa_wl_feed(&b,connect_ok+sizeof connect_ok-1,1,3)==1 && b.phase==AA_WL_READY);
+    creds_zero(&b);
+    {
+        static const struct {
+            unsigned char bytes[10];
+            unsigned len;
+            enum aa_wl_error error;
+        } bad[]={
+            {{0,0,0,6},4,AA_WL_FRAME},               /* missing */
+            {{0,2,0,6,24,0},6,AA_WL_FRAME},          /* wrong field */
+            {{0,2,0,6,10,0},6,AA_WL_FRAME},          /* wrong type */
+            {{0,4,0,6,8,0,8,0},8,AA_WL_FRAME},       /* duplicate */
+            {{0,2,0,6,8,0x80},6,AA_WL_FRAME},        /* truncated */
+            {{0,4,0,6,8,0,18,1},8,AA_WL_FRAME},      /* truncated extension */
+            {{0,2,0,6,8,1},6,AA_WL_PHONE_REJECTED},
+            {{0,2,0,6,8,0,0},7,AA_WL_SEQUENCE}       /* trailing frame */
+        };
+        const unsigned char malformed_info[]={0,1,0,2,0};
+        const unsigned char connect_extra[]={0,5,0,6,18,1,'x',8,0};
+        unsigned i;
+        for(i=0;i<sizeof bad/sizeof bad[0];i++) {
+            begin(&b,&a,0);
+            assert(!aa_wl_feed(&b,request,sizeof request,1));
+            assert(aa_wl_feed(&b,bad[i].bytes,bad[i].len,2)<0 && b.error==bad[i].error);
+            assert(b.phase==AA_WL_FAILED); creds_zero(&b);
+        }
+        begin(&b,&a,0);
+        assert(aa_wl_feed(&b,malformed_info,sizeof malformed_info,1)<0 && b.error==AA_WL_FRAME);
+        assert(a.count==1); creds_zero(&b);
+        begin(&b,&a,0);
+        assert(!aa_wl_feed(&b,request,sizeof request,1));
+        assert(aa_wl_feed(&b,connect_extra,sizeof connect_extra,2)==1);
+        creds_zero(&b);
+        begin(&b,&a,0);
+        assert(!aa_wl_feed(&b,request,sizeof request,1));
+        assert(aa_wl_feed(&b,connect_ok,sizeof connect_ok,5000)<0 && b.error==AA_WL_TIMEOUT);
+    }
+#else
+    assert(aa_wl_feed(&b,connect_ok+sizeof connect_ok-1,1,3)<0 && b.error==AA_WL_SEQUENCE);
+#endif
+    creds_zero(&b);
+}
 int main(void)
 {
     exact_vectors(); split_and_coalesced(); authorization_and_config();
     malformed_and_sequence(); rejection_and_unknown_fields();
-    deadline_and_io_failure(); bounded_retry();
-    puts("aa_wl_bootstrap: 7 scenario groups passed");
+    deadline_and_io_failure(); bounded_retry(); direct_connect_status();
+    puts("aa_wl_bootstrap: 8 scenario groups passed");
     return 0;
 }

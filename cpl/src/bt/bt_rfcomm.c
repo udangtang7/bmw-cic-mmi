@@ -56,6 +56,20 @@ uint8_t bt_rfcomm_fcs(const uint8_t *data, size_t len)
     return (uint8_t)(0xffu - fcs);
 }
 
+#ifdef CIC_AA_HEADSET_TRIGGER
+/* The main stream, ring and callbacks belong exclusively to AA. The headset
+ * is a control-only DLC on that same mux. The BT input thread owns its state. */
+enum hsp_phase { HSP_IDLE, HSP_MUX_SENT, HSP_PN_SENT, HSP_SABM_SENT,
+                 HSP_OPEN, HSP_MSC_RECEIVED, HSP_FINISHED };
+struct hsp_dlc {
+    int enabled;
+    enum hsp_phase phase;
+    uint8_t dlci;
+    uint16_t mtu;
+    int credit_flow;
+};
+#endif
+
 struct bt_rfcomm {
     struct cp_stream stream;
     struct bt_rfcomm_ops ops;
@@ -69,6 +83,9 @@ struct bt_rfcomm {
     int msc_sent;
     int msc_rx;
     int ready_notified;
+#ifdef CIC_AA_HEADSET_TRIGGER
+    struct hsp_dlc hsp;
+#endif
 
     pthread_mutex_t lock;
     pthread_cond_t rx_cond;
@@ -232,6 +249,139 @@ static void handle_mcc(struct bt_rfcomm *rf, const uint8_t *data, size_t len)
     }
 }
 
+#ifdef CIC_AA_HEADSET_TRIGGER
+static int mux_closed(struct bt_rfcomm *rf)
+{
+    int closed;
+    pthread_mutex_lock(&rf->lock);
+    closed = rf->closed;
+    pthread_mutex_unlock(&rf->lock);
+    return closed;
+}
+
+/* MCC is carried on DLCI zero. Always check the embedded DLCI as well. */
+static void aa_mcc(struct bt_rfcomm *rf, const uint8_t *p, size_t n)
+{
+    struct hsp_dlc *h = &rf->hsp;
+    if (n < 2 || !(p[0] & 1u) || !(p[1] & 1u) || (size_t)(p[1] >> 1) != n - 2)
+        return;
+    const uint8_t *v = p + 2;
+    uint8_t type = p[0] & 0xfcu;
+    int cmd = (p[0] & 2u) != 0;
+
+    if (type == MCC_PN) {
+        if (n != 10 || (v[7] & 0xf8u) || (v[1] && v[1] != (cmd ? 0xf0u : 0xe0u)))
+            return;
+        uint16_t mtu = (uint16_t)(v[4] | ((uint16_t)v[5] << 8));
+        if (mtu < 23)
+            return;
+        if (v[0] == rf->allowed_dlci) {
+            if (cmd && !rf->data_up)
+                handle_mcc(rf, p, n);
+            return;
+        }
+        if (v[0] != h->dlci ||
+            (cmd ? (rf->initiator || h->phase != HSP_IDLE) :
+                   (!rf->initiator || h->phase != HSP_PN_SENT)))
+            return;
+        h->mtu = mtu < RF_MAX_MTU ? mtu : RF_MAX_MTU;
+        h->credit_flow = v[1] != 0;
+        if (cmd) {
+            uint8_t rsp[8];
+            memcpy(rsp, v, sizeof(rsp));
+            rsp[1] = h->credit_flow ? 0xe0u : 0;
+            rsp[4] = (uint8_t)h->mtu;
+            rsp[5] = (uint8_t)(h->mtu >> 8);
+            rsp[7] = h->credit_flow ? RF_INIT_CREDITS : 0;
+            (void)send_mcc(rf, MCC_PN, 0, rsp, sizeof(rsp));
+        } else {
+            h->phase = HSP_SABM_SENT;
+            (void)send_frame(rf, h->dlci, rf->initiator, RF_SABM | RF_PF, 0, 0, NULL, 0);
+        }
+        return;
+    }
+
+    if (type == MCC_MSC || type == MCC_RPN) {
+        if ((type == MCC_MSC && n != 4 && n != 5) ||
+            (type == MCC_RPN && n != 3 && n != 10) || (v[0] & 3u) != 3u)
+            return;
+        uint8_t dlci = v[0] >> 2;
+        if (dlci == rf->allowed_dlci) {
+            if (rf->data_up)
+                handle_mcc(rf, p, n);
+        } else if (dlci == h->dlci && cmd &&
+                   (h->phase == HSP_OPEN || h->phase == HSP_MSC_RECEIVED)) {
+            if (type == MCC_MSC)
+                h->phase = HSP_MSC_RECEIVED;
+            (void)send_mcc(rf, type, 0, v, n - 2);
+        }
+    } else if (cmd) {
+        (void)send_mcc(rf, MCC_NSC, 0, p, 1);
+    }
+}
+
+/* Called after frame length and FCS validation. Return one only for frames
+ * that can pass to the existing strict AA responder or mux teardown. */
+static int aa_dispatch(struct bt_rfcomm *rf, uint8_t dlci, uint8_t type,
+                       const uint8_t *payload, size_t len)
+{
+    struct hsp_dlc *h = &rf->hsp;
+    if (!dlci) {
+        if (type == RF_UA) {
+            if (rf->initiator && h->phase == HSP_MUX_SENT && !rf->mux_up) {
+                rf->mux_up = 1;
+                h->phase = HSP_PN_SENT;
+                send_pn_cmd(rf, h->dlci);
+            }
+            return 0;
+        }
+        if (type == RF_UIH) {
+            if (rf->mux_up)
+                aa_mcc(rf, payload, len);
+            return 0;
+        }
+        return type != RF_SABM || !rf->initiator;
+    }
+    if (!rf->mux_up || (dlci != h->dlci && dlci != rf->allowed_dlci)) {
+        if (type == RF_SABM)
+            (void)send_frame(rf, dlci, !rf->initiator, RF_DM | RF_PF, 0, 0, NULL, 0);
+        return 0;
+    }
+    /* The peer always opens AA, even when the CIC initiated the mux. */
+    if (dlci == rf->allowed_dlci)
+        return type != RF_UA && len <= rf->mtu;
+
+    if (type == RF_DISC || type == RF_DM) {
+        h->phase = HSP_FINISHED;
+        if (type == RF_DISC)
+            (void)send_frame(rf, dlci, !rf->initiator, RF_UA | RF_PF, 0, 0, NULL, 0);
+        return 0; /* Never close the AA stream on a headset-only disconnect. */
+    }
+    if (type == RF_SABM) {
+        if (rf->initiator || h->phase == HSP_FINISHED) {
+            (void)send_frame(rf, dlci, !rf->initiator, RF_DM | RF_PF, 0, 0, NULL, 0);
+            return 0;
+        }
+        (void)send_frame(rf, dlci, !rf->initiator, RF_UA | RF_PF, 0, 0, NULL, 0);
+        if (h->phase != HSP_IDLE)
+            return 0;
+    } else if (type == RF_UA) {
+        if (!rf->initiator || h->phase != HSP_SABM_SENT)
+            return 0;
+    } else {
+        /* No HSP commands or audio. Consume data locally and replace the
+         * received frame's credit on this DLC only. No HSP TX data queue. */
+        if (type == RF_UIH && len && len <= h->mtu && h->credit_flow &&
+            (h->phase == HSP_OPEN || h->phase == HSP_MSC_RECEIVED))
+            (void)send_frame(rf, dlci, rf->initiator, RF_UIH, 1, 1, NULL, 0);
+        return 0;
+    }
+    h->phase = HSP_OPEN;
+    send_msc(rf, dlci, 1);
+    return 0;
+}
+#endif
+
 void bt_rfcomm_input(struct bt_rfcomm *rf, const uint8_t *data, size_t len)
 {
     if (!rf || !data || len < 4)
@@ -252,7 +402,25 @@ void bt_rfcomm_input(struct bt_rfcomm *rf, const uint8_t *data, size_t len)
         plen = (size_t)(data[2] >> 1) | ((size_t)data[3] << 7);
         hdr_len = 4;
     }
-    size_t extra_credit = (ftype == RF_UIH && pf && dlci != 0 && rf->credit_flow) ? 1u : 0u;
+    int credit_flow = rf->credit_flow;
+#ifdef CIC_AA_HEADSET_TRIGGER
+    if (rf->hsp.enabled) {
+        int peer_cr = (ftype == RF_UA || ftype == RF_DM) ? rf->initiator : !rf->initiator;
+        if (!(addr & 1u) || ((addr >> 1) & 1) != peer_cr || mux_closed(rf))
+            return;
+        if (dlci && dlci == rf->hsp.dlci)
+            credit_flow = rf->hsp.credit_flow;
+        if (ftype == RF_UIH) {
+            if (pf && (!dlci || !credit_flow))
+                return;
+        } else if (plen || hdr_len != 3 || (ftype != RF_DM && !pf)) {
+            return;
+        }
+        if (hdr_len + ((ftype == RF_UIH && pf) ? 1u : 0u) + plen + 1u != len)
+            return;
+    }
+#endif
+    size_t extra_credit = (ftype == RF_UIH && pf && dlci != 0 && credit_flow) ? 1u : 0u;
     if (hdr_len + extra_credit + plen + 1u > len)
         return;
 
@@ -265,6 +433,10 @@ void bt_rfcomm_input(struct bt_rfcomm *rf, const uint8_t *data, size_t len)
     }
 
     const uint8_t *payload = data + hdr_len + extra_credit;
+#ifdef CIC_AA_HEADSET_TRIGGER
+    if (rf->hsp.enabled && !aa_dispatch(rf, dlci, ftype, payload, plen))
+        return;
+#endif
     if (rf->allowed_dlci) {
         if (dlci && (dlci != rf->allowed_dlci || !rf->mux_up)) {
             if (ftype == RF_SABM)
@@ -487,10 +659,40 @@ struct bt_rfcomm *bt_rfcomm_create_responder(uint8_t channel, const struct bt_rf
     return rf;
 }
 
+#ifdef CIC_AA_HEADSET_TRIGGER
+struct bt_rfcomm *bt_rfcomm_create_aa_trigger(int initiator, uint8_t aa_channel,
+                                             uint8_t headset_channel,
+                                             const struct bt_rfcomm_ops *ops)
+{
+    if ((initiator != 0 && initiator != 1) || aa_channel < 1 || aa_channel > 30 ||
+        headset_channel < 1 || headset_channel > 30 || aa_channel == headset_channel ||
+        !ops || !ops->tx)
+        return NULL;
+    struct bt_rfcomm *rf = bt_rfcomm_create(initiator, ops);
+    if (rf) {
+        rf->allowed_dlci = (uint8_t)((aa_channel << 1) | initiator);
+        rf->hsp.dlci = initiator ? 0 : (uint8_t)(headset_channel << 1);
+        rf->hsp.mtu = RF_MAX_MTU;
+        rf->hsp.enabled = 1;
+        rf->hsp.phase = HSP_IDLE;
+    }
+    return rf;
+}
+#endif
+
 int bt_rfcomm_connect(struct bt_rfcomm *rf, uint8_t remote_channel)
 {
     if (!rf || !rf->initiator || remote_channel < 1 || remote_channel > 30)
         return -1;
+#ifdef CIC_AA_HEADSET_TRIGGER
+    if (rf->hsp.enabled) {
+        if (rf->hsp.phase != HSP_IDLE || mux_closed(rf))
+            return -1;
+        rf->hsp.dlci = (uint8_t)(remote_channel << 1);
+        rf->hsp.phase = HSP_MUX_SENT;
+        return send_frame(rf, 0, 1, RF_SABM | RF_PF, 0, 0, NULL, 0);
+    }
+#endif
     /* Direction bit D = !initiator for outgoing client -> server channel, so
      * server channel N from initiator has D=0 -> DLCI = (N << 1) | 0!
      * Wait: per Bluetooth RFCOMM spec §5.4, D bit = 1 for the responder of
@@ -513,6 +715,15 @@ void bt_rfcomm_link_down(struct bt_rfcomm *rf)
 
 struct cp_stream *bt_rfcomm_stream(struct bt_rfcomm *rf)
 {
+#ifdef CIC_AA_HEADSET_TRIGGER
+    if (rf && rf->hsp.enabled) {
+        pthread_mutex_lock(&rf->lock);
+        int available = rf->ready_notified && !rf->closed;
+        pthread_mutex_unlock(&rf->lock);
+        if (!available)
+            return NULL;
+    }
+#endif
     return rf ? &rf->stream : NULL;
 }
 

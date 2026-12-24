@@ -98,12 +98,47 @@ static int ctl(struct usbd_device *dev, struct usbd_pipe *p, int dir_in, int req
     return (int)got;
 }
 
-static struct usbd_pipe *open_ctl(struct usbd_device *dev)
+/* Keep the existing wired exclusion broader than the radio allowlist: even
+ * unknown TP-Link and Realtek products must never receive AOA requests. */
+static int aoa_excluded(unsigned vendor, unsigned product)
+{
+#ifdef CICAA_EXPERIMENTAL_RADIO
+    /* The TX10UB uses a different TP-Link VID. It is neither an AOA phone
+     * nor an RTL8821CU. Never claim it as supported via this filter. */
+    if (vendor == 0x3625 && product == 0x010b) return 1;
+#else
+    (void)product;
+#endif
+    return vendor == 0x0bda || vendor == 0x2357 || vendor == APPLE_VID;
+}
+
+#ifdef CICAA_EXPERIMENTAL_RADIO
+/* A radio may have replaced the phone between inventory and attach.
+ * Check endpoint zero and the re-enumerated accessory before opening pipes.
+ * The SDK-free ABI keeps dd opaque. USB 2.0 sec. 9.6.1 specifies an 18-byte
+ * device descriptor with little-endian idVendor and idProduct at 8 and 10. */
+static int aoa_matches(const usbd_device_descriptor_t *dd, const usbd_device_instance_t *selected)
+{
+    const unsigned char *raw = (const unsigned char *)dd;
+    unsigned v, p;
+    if (!raw || raw[0] != 18 || raw[1] != 1) return 0;
+    v = raw[8] | ((unsigned)raw[9] << 8);
+    p = raw[10] | ((unsigned)raw[11] << 8);
+    return !aoa_excluded(v, p) && v == selected->ident.vendor && p == selected->ident.device;
+}
+#endif
+
+static struct usbd_pipe *open_ctl(struct usbd_device *dev, const usbd_device_instance_t *selected)
 {
     struct usbd_desc_node *node;
     usbd_device_descriptor_t *dd = usbd_device_descriptor(dev, &node);
     struct usbd_pipe *p = 0;
     if (!dd) return 0;
+#ifdef CICAA_EXPERIMENTAL_RADIO
+    if (!aoa_matches(dd, selected)) return 0;
+#else
+    (void)selected;
+#endif
     if (usbd_open_pipe(dev, (usbd_descriptors_t *)dd, &p) != 0) return 0;
     return p;
 }
@@ -119,7 +154,7 @@ static int find_inst(int vid_acc_only, usbd_device_instance_t *out)
             if (v == GOOGLE_VID && (p == AOA_PID_ACC || p == AOA_PID_ACC_ADB) && d->iface == 0) { *out = *d; found = 1; }
         } else {
             /* phone candidates: not Apple, not hub/mass storage/HID/audio; MTP/PTP(6), vendor(ff), misc(0) */
-            if (v != 0x0bda && v != 0x2357 && v != APPLE_VID && c != 0x09 && c != 0x08 && c != 0x03 && c != 0x01 &&
+            if (!aoa_excluded(v, p) && c != 0x09 && c != 0x08 && c != 0x03 && c != 0x01 &&
                 (c == 0x06 || c == 0xff || c == 0x00 || c == 0xef) && d->iface == 0) { *out = *d; found = 1; }
         }
     }
@@ -135,10 +170,13 @@ static int aoa_switch(usbd_device_instance_t *in)
     struct usbd_pipe *p;
     unsigned char ver[2] = {0, 0};
     int rc, i, proto;
+#ifdef CICAA_EXPERIMENTAL_RADIO
+    if (aoa_excluded(in->ident.vendor, in->ident.device)) return -1;
+#endif
     rc = usbd_attach(g_conn, in, 0, &dev);
     LG("AOA attach vid=%04x pid=%04x rc=%d", (unsigned)in->ident.vendor, (unsigned)in->ident.device, rc);
     if (rc) return -1;
-    p = open_ctl(dev);
+    p = open_ctl(dev, in);
     if (!p) { LG("AOA no control pipe"); usbd_detach(dev); return -1; }
     rc = ctl(dev, p, 1, 51, 0, 0, ver, 2);
     proto = ver[0] | (ver[1] << 8);
@@ -163,6 +201,13 @@ static int open_accessory(usbd_device_instance_t *in)
     rc = usbd_attach(g_conn, in, 0, &g_acc);
     LG("ACC attach rc=%d", rc);
     if (rc) return -1;
+#ifdef CICAA_EXPERIMENTAL_RADIO
+    if (!aoa_matches(usbd_device_descriptor(g_acc, &node), in)) {
+        usbd_detach(g_acc);
+        g_acc = 0;
+        return -1;
+    }
+#endif
     usbd_interface_descriptor(g_acc, (_uint8)in->config, (_uint8)in->iface, (_uint8)in->alternate, &root);
     for (i = 0; (d = usbd_parse_descriptors(g_acc, root, USB_DESC_ENDPOINT, i, &node)) != 0; ++i) {
         unsigned addr = d->endpoint.bEndpointAddress, attr = d->endpoint.bmAttributes;

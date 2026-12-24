@@ -50,7 +50,7 @@ def run(args):
         raise RuntimeError(result.stdout)
     return result.stdout
 
-def build(out, *, mbed=MBED, target_tool=None, cc="cc", nm="nm"):
+def build(out, *, mbed=MBED, target_tool=None, cc="cc", nm="nm", single_dongle=False):
     """Target uses the verified legacy SDK. Host only uses real protocol and
     radio code plus the explicit no-hardware io-usb fallback; never deploy it."""
     out = Path(out).resolve()
@@ -92,7 +92,8 @@ def build(out, *, mbed=MBED, target_tool=None, cc="cc", nm="nm"):
         dest = out / name
         # Compile and link each independent executable with the real radio
         # sources, never libcicplay.so, HMI adapters, DSP or Apple codecs.
-        execute(compiler, common + ["-Wl,-z,defs", "-o", dest]
+        opt = ["-DCIC_AA_HEADSET_TRIGGER"] if single_dongle and name == "cic_radio_provider" else []
+        execute(compiler, common + opt + ["-Wl,-z,defs", "-o", dest]
                 + [rel(p) for p in sources]
                 + libs[name])
         sym = execute(symbols, [dest])
@@ -104,6 +105,8 @@ def build(out, *, mbed=MBED, target_tool=None, cc="cc", nm="nm"):
             required = {"cp_wireless_start_ap", "rtl8821c_init_dir",
                         "cp_projection_listener_open", "bt_stack_start_service",
                         "ap_wpa2_pbkdf2_pmk", "lwip_socket"}
+            if single_dongle:
+                required.update(("bt_rfcomm_create_aa_trigger", "bt_sdp_client_parse_hsp_ag"))
             if not required <= present:
                 raise ValueError(f"Missing real radio symbols: {sorted(required-present)}")
         files[name] = {"sha256": hashlib.sha256(dest.read_bytes()).hexdigest(),
@@ -111,18 +114,19 @@ def build(out, *, mbed=MBED, target_tool=None, cc="cc", nm="nm"):
         print(name, files[name], flush=True)
     (out / "build-report.json").write_text(json.dumps({
         "platform": "QNX SH4 experimental" if target_tool else "host NO USB support",
-        "target_runtime_verified": False, "files": files}, indent=2)+"\n")
+        "target_runtime_verified": False, "aa_headset_trigger": single_dongle, "files": files}, indent=2)+"\n")
     return [out / name for name in programs]
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--mbedtls", type=Path, default=MBED)
+    p.add_argument("--single-dongle", action="store_true", help="Enable AA channel 8 and HSP control in the radio provider")
     p.add_argument("--cc", default=os.environ.get("CC", "cc"))
     p.add_argument("--nm", default="nm")
     a = p.parse_args()
     # Host CLI intentionally cannot label a Linux executable as QNX.
-    build(a.out, mbed=a.mbedtls, cc=a.cc, nm=a.nm)
+    build(a.out, mbed=a.mbedtls, cc=a.cc, nm=a.nm, single_dongle=a.single_dongle)
 
 if __name__ == "__main__":
     main()

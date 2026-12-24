@@ -27,7 +27,9 @@ def main():
             TESTS / "test_cpl_switch.cpp", d / "gate.o", "-o", d / "cp-test")
         run(d / "cp-test")
         print("PASS CarPlay HMI with fake receiver, teardown and AA reacquisition", flush=True)
+        run(sys.executable, TESTS / "test_build38.py")
         run(sys.executable, TESTS / "test_aa_switch.py")
+        run(sys.executable, TESTS / "test_wireless.py")
         strip = "-Wl,-dead_strip" if sys.platform == "darwin" else "-Wl,--gc-sections"
         run("cc", "-std=gnu99", "-DCICAA_SDK_FREE", "-DCICAA_HOST_TEST",
             "-DCIC_SINGLE_DONGLE", "-DCICAA_EXPERIMENTAL_RADIO", "-pthread",
@@ -45,12 +47,19 @@ def main():
             "shared/cic_switch.c")
         inc = subprocess.check_output(["clang", "-print-resource-dir"], text=True).strip()
         cxx = ["clang++", *syntax, "-std=gnu++98", "-fno-rtti", "-fno-exceptions"]
+        run(*cxx, "-Iaa/src/common", "aa/src/plugin/AAPlugin.cpp")
         for options in ([], ["-DCIC_SINGLE_DONGLE"]):
             run("clang", *syntax, *options, "-std=gnu99", "-nostdinc", "-isystem",
                 Path(inc) / "include", "-Itools/radio-sh4-abi", "-Iaa/src/libcicaa",
                 "-Iaa/src/common", "-Ishared", "-DCICAA_SDK_FREE", "-DCICAA_EXPERIMENTAL_RADIO",
-                "aa/src/libcicaa/cicaa.c", "aa/src/libcicaa/aa_pair_ui.c")
-            run(*cxx, *options, "-Icpl/src/cic", "-Icpl/src/plugin", "cpl/src/plugin/cpl_hmi.cpp")
+                "aa/src/libcicaa/cicaa.c", "aa/src/libcicaa/aa_pair_ui.c",
+                "aa/src/libcicaa/aa_usb_qnx.c", "aa/src/libcicaa/aa_wl_bootstrap.c")
+            trigger = ["-DCIC_AA_HEADSET_TRIGGER"] if options else []
+            run("clang", *syntax, *trigger, "-std=gnu99", "-nostdinc", "-isystem",
+                Path(inc) / "include", "-Itools/radio-sh4-abi", "-Icpl/src/common", "-Icpl/src",
+                "-DCIC_SDK_FREE_USB", "cpl/src/bt/bt_stack.c", "cpl/src/bt/bt_rfcomm.c",
+                "cpl/src/bt/bt_sdp.c", "cpl/src/bt/bt_l2cap.c")
+            run(*cxx, *options, "-Icpl/src/cic", "-Icpl/src/plugin", "cpl/src/plugin/cpl_hmi.cpp", "cpl/src/plugin/CPPlugin.cpp")
             for compat in ([], ["-DAAP_COMPAT_HMI"]):
                 run(*cxx, *options, *compat, "-DAAP_EXPERIMENTAL_AUTO_TRANSPORT",
                     "-Iaa/src/common", "aa/src/plugin/AAPlugin.cpp")

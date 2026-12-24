@@ -39,8 +39,8 @@ struct aa_wl_bootstrap {
 };
 /* Zero-initialize or clear context before first use. now_ms is monotonic
  * milliseconds modulo 2^32. No IO outside the caller's send callback.
- * Return -1 on fatal, 0 while pending, 1 only after both phone status
- * confirmations. AA_WL_READY is NOT proof of a real TCP or GAL session. */
+ * Return -1 on fatal, 0 while pending, 1 only after the required phone
+ * statuses (start + connect, or explicit post-info connect in switch mode). AA_WL_READY is NOT proof of a real TCP or GAL session. */
 int aa_wl_begin(struct aa_wl_bootstrap *, const struct aa_wl_config *,
                 aa_wl_send_fn, void *, uint32_t now_ms);
 int aa_wl_feed(struct aa_wl_bootstrap *, const unsigned char *, unsigned,

@@ -316,9 +316,13 @@ static void pair_refresh(bmw::PluginApp* app);
 static void pair_abort() {
     if(g_pair_active&&g_pair_cancel){g_pair_cancel();g_pair_state=5;}
 }
+#ifdef CIC_SINGLE_DONGLE
+// Local to this plugin lifetime. Changing modes never starts a session.
+static int g_switch_mode = AA_MODE_WIRELESS;
+#endif
 static int transport_mode() {
 #ifdef CIC_SINGLE_DONGLE
-    return AA_MODE_WIRELESS;
+    return g_switch_mode;
 #else
     // Separate mode markers: contradictory settings fail back to wired.
     int usb=file_exists(AAP_DIR "/radio/usb.only");
@@ -330,9 +334,15 @@ static bool transport_ready() {
     // Explicit lab enable: never activate the unverified radio on a stock alpha.
     return file_exists(AAP_DIR "/radio/backend21.on") && file_exists(AAP_DIR "/radio/ready.on");
 }
+#ifdef CIC_SINGLE_DONGLE
+static bool switch_transport_ready() {
+    return transport_mode()==AA_MODE_USB ?
+        file_exists(AAP_DIR "/radio/backend21.on") : transport_ready();
+}
+#endif
 static int start_selected() {
 #ifdef CIC_SINGLE_DONGLE
-    if(!g_native_backend||!transport_ready()||!cic_switch_held(&g_switch_ticket))return -1;
+    if(!g_native_backend||!switch_transport_ready()||!cic_switch_held(&g_switch_ticket))return -1;
 #else
     if(!g_native_backend||!transport_ready()||transport_mode()==1)return g_aa_start();
 #endif
@@ -340,7 +350,13 @@ static int start_selected() {
     static const char* const args[11]={
         AAP_DIR "/radio/cic_radio_supervisor27", AAP_DIR "/radio/cic_radio_provider27",
         AAP_DIR "/radio/owner.lock", "paired", "auto",
-        "4de17a0052cb11e6bdf40800200c9a66", "5", "BMW-CIC-MMI",
+        "4de17a0052cb11e6bdf40800200c9a66",
+#ifdef CIC_SINGLE_DONGLE
+        "8",
+#else
+        "5",
+#endif
+        "BMW-CIC-MMI",
         AAP_DIR "/radio/firmware", AAP_DIR "/radio/bonds", "5288"};
     return g_aa_start_auto(args,transport_mode());
 }
@@ -1335,7 +1351,7 @@ static void auto_runtime_shutdown() {
 static bool switch_begin(bmw::PluginApp* app, unsigned model) {
     if (pthread_self()!=g_hmi_tid || g_switch_shutdown || !g_iba_marshal_ok ||
         !g_aux_mtx_ok || !g_aux_tid_ok || !g_iba_queue_ready || auto_is_shutdown()) {
-        ui(app, model, "Wireless AA unavailable on this HMI"); return false;
+        ui(app, model, "AA unavailable on this HMI"); return false;
     }
     if (g_switch_fault) { ui(app, model, "AA cleanup unconfirmed. Restart CIC"); return false; }
     if (cic_switch_held(&g_switch_ticket) || g_aa_polling || g_pair_active ||
@@ -1376,6 +1392,18 @@ static void switch_drain(bmw::PluginApp* app) {
     g_switch_watch=0;
     if (g_switch_closing) ui(app,MODEL_STATUS,"AA disconnected. Dongle available");
     g_switch_closing=0;
+}
+static bool switch_toggle_transport(bmw::PluginApp *app) {
+    if (pthread_self()!=g_hmi_tid || g_switch_shutdown || g_switch_fault ||
+        g_switch_watch || g_switch_closing || g_switch_joinable || g_switch_dsp_uncertain ||
+        cic_switch_held(&g_switch_ticket) || g_pair_active || g_aa_polling ||
+        auto_is_shutdown() || auto_busy_control() || auto_pending() ||
+        g_auto_player.phase!=AUTO_IDLE || NativeBackend(app).busy() ||
+        g_menu_hidden || g_iba_restore_failed || g_iba_suspended ||
+        g_live_disp || g_speech_have || g_switch_mic || (g_switch_idle && g_switch_idle()!=1))
+        return false;
+    g_switch_mode=transport_mode()==AA_MODE_USB ? AA_MODE_WIRELESS : AA_MODE_USB;
+    return true;
 }
 static void switch_cancel() {
     if (g_aa_busy && g_aa_busy() && (!g_aa_cancel_pending || !g_aa_cancel_pending()) && g_aa_input)
@@ -1506,7 +1534,11 @@ static bool onConnect(void* obj, const bmw::Parcel&) {
             ui(app,MODEL_STATUS,"AA is closing. Please wait"); return true;
         }
     } else {
-        if (!transport_ready()) { ui(app,MODEL_STATUS,"Wireless AA unavailable. Pair phone first"); return true; }
+        if (!switch_transport_ready()) {
+            ui(app,MODEL_STATUS,transport_mode()==AA_MODE_USB ? "AA backend unavailable" :
+               "Pair phone first or select USB");
+            return true;
+        }
         if (!switch_begin(app,MODEL_STATUS)) return true;
     }
 #endif
@@ -1571,7 +1603,7 @@ static bool onConnect(void* obj, const bmw::Parcel&) {
         if (!(g_aa_start && g_aa_busy && g_aa_status && g_aa_result)) { g_aa_start = 0; ui(app, MODEL_STATUS, "libcicaa.so incompatible"); return true; }
     }
 #ifdef CIC_SINGLE_DONGLE
-    if (!g_switch_idle || g_switch_idle()!=1) { ui(app,MODEL_STATUS,"Wireless AA is not idle"); return true; }
+    if (!g_switch_idle || g_switch_idle()!=1) { ui(app,MODEL_STATUS,"AA is not idle"); return true; }
 #endif
     if (g_logs) mkdir(AAP_LOGDIR, 0755);
 #ifdef AAP_EXPERIMENTAL_AUTO_TRANSPORT
@@ -1587,7 +1619,8 @@ static bool onConnect(void* obj, const bmw::Parcel&) {
         ui(app,MODEL_STATUS,"Error creating AA thread"); return true;
     }
     g_switch_joinable=1;
-    ui(app,MODEL_STATUS,"Starting wireless Android Auto...");
+    ui(app,MODEL_STATUS,transport_mode()==AA_MODE_USB ?
+       "Connect the phone via USB..." : "Starting wireless Android Auto...");
 #else
     if (spawn(&aa_poll_thread) != 0) { if (g_aa_cancel_pending) g_aa_cancel_pending(); g_resume.cancel(); g_live_user = 0; g_aa_polling = 0; ui(app, MODEL_STATUS, "Error creating thread"); return true; }
 #ifdef AAP_EXPERIMENTAL_AUTO_TRANSPORT
@@ -1615,6 +1648,9 @@ static void status_line(bmw::PluginApp* app) {
 #ifdef AAP_EXPERIMENTAL_AUTO_TRANSPORT
 #ifdef AAP_COMPAT_HMI
     // Exactly the six original buttons and the original status label.
+#ifdef CIC_SINGLE_DONGLE
+    ui(app,MODEL_BTN_FIRST+5,transport_mode()==AA_MODE_USB ? "Use wireless" : "Use USB");
+#endif
     if(g_pair_active||(!transport_ready()&&file_exists(AAP_DIR "/radio/backend21.on"))){
         ui(app,MODEL_PAIR,g_pair_state==2?"Confirm matching code":g_pair_active?"Cancel pairing":"Pair phone");
         if(g_pair_active){
@@ -1627,7 +1663,7 @@ static void status_line(bmw::PluginApp* app) {
     }
 #else
 #ifdef CIC_SINGLE_DONGLE
-    ui(app,MODEL_TRANSPORT,transport_ready()?"Wireless only":"Wireless AA unavailable");
+    ui(app,MODEL_TRANSPORT,transport_mode()==AA_MODE_USB ? "Connection: USB" : "Connection: wireless");
 #else
     const char* mode=transport_mode()==1?"USB only":transport_mode()==2?"Wireless only":"Connection: automatic";
     ui(app,MODEL_TRANSPORT,transport_ready()?mode:"USB only (radio unavailable)");
@@ -1647,7 +1683,7 @@ static void status_line(bmw::PluginApp* app) {
     n = put_str(b, n, tr(kMode[screen_mode()]));
     n = put_str(b, n, tr(g_iba_keep_audio ? " | AA Audio" : " | BT Audio"));
 #ifdef CIC_SINGLE_DONGLE
-    n=put_str(b,n," | Wireless only");
+    n=put_str(b,n,transport_mode()==AA_MODE_USB ? " | USB" : " | Wireless");
 #else
     if (file_exists(AAP_AUTO_ON)) n = put_str(b, n, tr(" | Auto"));
 #endif
@@ -1713,11 +1749,23 @@ static bool onZoom(void* obj, const bmw::Parcel&) {
     status_line(static_cast<bmw::PluginApp*>(obj));
     return true;
 }
+#ifdef CIC_SINGLE_DONGLE
+static bool select_transport(void *obj) {
+    bmw::PluginApp *app=static_cast<bmw::PluginApp*>(obj);
+    if (switch_toggle_transport(app)) status_line(app);
+    else ui(app,MODEL_STATUS,"Disconnect AA and wait before switching");
+    return true;
+}
+#endif
 /* Autoconnect on/off (autoconnect.on, default off). */
 static bool onAuto(void* obj, const bmw::Parcel&) {
 #ifdef CIC_SINGLE_DONGLE
-    ui(static_cast<bmw::PluginApp*>(obj),MODEL_STATUS,"Manual only. Press Connect for wireless AA");
+#ifdef AAP_COMPAT_HMI
+    return select_transport(obj);
+#else
+    ui(static_cast<bmw::PluginApp*>(obj),MODEL_STATUS,"Manual only. Press Connect");
     return true;
+#endif
 #else
 #ifdef AAP_COMPAT_HMI
     if(file_exists(AAP_DIR "/radio/backend21.on")&&!file_exists(AAP_DIR "/radio/hmi22.auto")){
@@ -1815,8 +1863,7 @@ static bool onPair(void* obj,const bmw::Parcel&) {
 #if !defined(CIC_SINGLE_DONGLE) || !defined(AAP_COMPAT_HMI)
 static bool onTransport(void* obj,const bmw::Parcel&) {
 #ifdef CIC_SINGLE_DONGLE
-    ui(static_cast<bmw::PluginApp*>(obj),MODEL_STATUS,"Wireless only. Use Connect or Disconnect");
-    return true;
+    return select_transport(obj);
 #else
     bmw::PluginApp* app=static_cast<bmw::PluginApp*>(obj);
     if(g_pair_active||!transport_ready()||g_aa_polling||auto_busy_control()||g_iba.owns_resources()||g_iba_layer||g_iba_source_changed)return true;

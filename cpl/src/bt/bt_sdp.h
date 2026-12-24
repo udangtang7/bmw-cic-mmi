@@ -22,7 +22,7 @@ extern const uint8_t BT_UUID_IAP2_IPHONE[16];
  * response PDU into out. Returns response length (> 0) or 0 on malformed PDU. */
 size_t bt_sdp_server_handle(const uint8_t *req, size_t req_len, uint8_t *out, size_t out_cap);
 
-/* Opt-in, single generic RFCOMM service, separate from iAP2 and Device ID.
+/* Opt-in, generic RFCOMM service, separate from iAP2 and Device ID.
  * UUID is in SDP (network) byte order; channel is 1..30.
  * This only constructs SDP/EIR data, not pairing or authorization. */
 struct bt_sdp_service {
@@ -33,7 +33,17 @@ int bt_sdp_service_valid(const struct bt_sdp_service *service);
 size_t bt_sdp_server_handle_service(const struct bt_sdp_service *service,
                                     const uint8_t *req, size_t req_len,
                                     uint8_t *out, size_t out_cap);
-/* Complete 128-bit UUID EIR element (length, type, UUID in LE wire order). */
+#ifdef CIC_AA_HEADSET_TRIGGER
+/* The AA-only bootstrap advertises a separate HSP endpoint and queries
+ * the authorized phone's Headset Audio Gateway, never its iAP2 service. */
+#define BT_AA_HSP_CHANNEL 9u
+int bt_sdp_aa_trigger(const struct bt_sdp_service *service);
+size_t bt_sdp_client_build_hsp_ag_req(uint16_t tid, uint8_t *out, size_t out_cap);
+/* Accept a single complete reply for this request. Return channel 1..30 or -1. */
+int bt_sdp_client_parse_hsp_ag(const uint8_t *rsp, size_t len, uint16_t tid);
+#endif
+
+/* Complete 128-bit UUID EIR element, plus optional HSP UUIDs if space allows. */
 size_t bt_sdp_service_eir(const struct bt_sdp_service *service,
                           uint8_t *out, size_t out_cap);
 

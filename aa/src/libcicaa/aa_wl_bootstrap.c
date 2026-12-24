@@ -14,11 +14,16 @@ void aa_wl_clear(struct aa_wl_bootstrap *b)
 {
     if (b) wipe(b, sizeof *b);
 }
-static int fail(struct aa_wl_bootstrap *b, enum aa_wl_error code)
+static void clear_credentials(struct aa_wl_bootstrap *b)
 {
     wipe(b->credentials, sizeof b->credentials);
+    b->credentials_len = 0;
+}
+static int fail(struct aa_wl_bootstrap *b, enum aa_wl_error code)
+{
+    clear_credentials(b);
     wipe(b->rx, sizeof b->rx);
-    b->credentials_len = b->used = b->expected = 0;
+    b->used = b->expected = 0;
     b->phase = AA_WL_FAILED; b->error = code;
     return -1;
 }
@@ -170,7 +175,9 @@ static int protobuf_status(const unsigned char *p, unsigned n, unsigned wanted,
         if (skip > n - pos) return -1;
         pos += skip;
     }
-    return found ? 0 : -1;
+    /* Field zero cannot appear on the wire. Use it to check just the
+     * framing of an info request, including any unknown extensions. */
+    return found || !wanted ? 0 : -1;
 }
 int aa_wl_tick(struct aa_wl_bootstrap *b, uint32_t now)
 {
@@ -185,6 +192,10 @@ static int handle(struct aa_wl_bootstrap *b)
     int status;
     if (id == MSG_INFO_REQUEST &&
         (b->phase == AA_WL_WAIT_INFO || b->phase == AA_WL_WAIT_START)) {
+#ifdef CIC_SINGLE_DONGLE
+        if (protobuf_status(b->rx+4, b->expected-4, 0, &status) < 0)
+            return fail(b, AA_WL_FRAME);
+#endif
         if (++b->repeats > 3) return fail(b, AA_WL_SEQUENCE);
         if (send_all(b, b->credentials, b->credentials_len) < 0) return -1;
         b->phase = AA_WL_WAIT_START; return 0;
@@ -192,9 +203,19 @@ static int handle(struct aa_wl_bootstrap *b)
     if (b->phase == AA_WL_WAIT_START && id == MSG_START_RESPONSE) {
         if (protobuf_status(b->rx+4, b->expected-4, 3, &status) < 0) return fail(b, AA_WL_FRAME);
         if (status) return fail(b, AA_WL_PHONE_REJECTED);
-        wipe(b->credentials, sizeof b->credentials); b->credentials_len = 0;
+        clear_credentials(b);
         b->phase = AA_WL_WAIT_CONNECT; return 0;
     }
+#ifdef CIC_SINGLE_DONGLE
+    /* bmw-cic-androidauto #194 reports 2 -> 3 -> 6 without a separate 7.
+     * WAIT_START is reached only after authorized AP setup and a complete
+     * info reply. Require the same explicit connect result as the 7 -> 6
+     * path below. This does not authenticate a subsequent TCP session. */
+    if (b->phase == AA_WL_WAIT_START && id == MSG_CONNECT_STATUS) {
+        clear_credentials(b);
+        b->phase = AA_WL_WAIT_CONNECT;
+    }
+#endif
     if (b->phase == AA_WL_WAIT_CONNECT && id == MSG_CONNECT_STATUS) {
         if (protobuf_status(b->rx+4, b->expected-4, 1, &status) < 0) return fail(b, AA_WL_FRAME);
         if (status) return fail(b, AA_WL_PHONE_REJECTED);

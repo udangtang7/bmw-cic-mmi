@@ -1,7 +1,8 @@
 # bmw-cic-mmi: Android Auto and CarPlay for the BMW CIC head unit
 
 > **Experimental branch** · [Manual wireless Android Auto / CarPlay handoff](docs/single-dongle.md)
-> uses one adapter. Host tests only. No vehicle installer or confirmed wireless AA session.
+> uses one RTL8821CU adapter. Build 38 profiles and manual wired AA selection included.
+> Offline tests only. No vehicle installer or confirmed wireless AA session on this branch.
 
 Two plugins for the BMW CIC HIGH head unit, each installed by its own USB stick, and the libraries they share.
 Each plugin's README says how to build it.

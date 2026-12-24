@@ -214,7 +214,11 @@ static void full_worker(struct phone *p)
     int ctl[2],projection[2],entropy[2];unsigned char seed[4096],cfg[121]={0};
     unsigned char framebuf[65539];size_t n;FILE *random;
     unsigned char version[]={0,0,0,2};
+#ifdef CIC_SINGLE_DONGLE
+    unsigned char response[]={0,2,0,6,8,0};
+#else
     unsigned char response[]={0,2,0,7,24,0,0,2,0,6,8,0};
+#endif
     int i;
     alarm(45);
     assert(!socketpair(AF_UNIX,SOCK_STREAM,0,ctl));

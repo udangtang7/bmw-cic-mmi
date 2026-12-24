@@ -33,7 +33,9 @@ The local socket-pair test covers empty receive timeout, split reads, complete t
 independently of the radio implementation. It sends a start request naming the
 AP's private IPv4 address and projection port, answers a phone's Wi-Fi info
 request with WPA2 credentials, and waits for explicit successful start and
-connect statuses. Its result is only evidence that the protocol messages were
+connect statuses by default. The [single-dongle experiment](single-dongle.md)
+also accepts an explicit successful connect status directly after the info
+reply on a pre-authorized session. Its result is only evidence that the protocol messages were
 accepted, not that a phone actually joined Wi-Fi or established a GAL session.
 
 Integration contract:

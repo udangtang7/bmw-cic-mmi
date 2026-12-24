@@ -124,6 +124,31 @@ static const struct attr PNP_ATTRS[] = {
     A(0x0203, A_PNP_VERSION), A(0x0204, A_PNP_PRIMARY), A(0x0205, A_PNP_SOURCE),
 };
 
+#ifdef CIC_AA_HEADSET_TRIGGER
+/* AA #194: a second Headset record lets Android discover the bootstrap.
+ * The AA and iAP2 databases are disjoint. Handle slot 1 is HSP only in the
+ * opt-in AA database, and remains Device ID in the iAP2 database. */
+int bt_sdp_aa_trigger(const struct bt_sdp_service *service)
+{
+    static const uint8_t aa_uuid[16] = {
+        0x4d, 0xe1, 0x7a, 0x00, 0x52, 0xcb, 0x11, 0xe6,
+        0xbd, 0xf4, 0x08, 0x00, 0x20, 0x0c, 0x9a, 0x66,
+    };
+    return service && service->channel == 8 && !memcmp(service->uuid, aa_uuid, sizeof(aa_uuid));
+}
+
+/* HSP 1.2 HS service classes: Headset, Headset-HS and Generic Audio. */
+static const uint8_t A_HSP_CLASS[] = {0x35, 9, 0x19, 0x11, 0x08, 0x19, 0x11, 0x31, 0x19, 0x12, 0x03};
+static const uint8_t A_HSP_PROTO[] = {0x35, 12, 0x35, 3, 0x19, 0x01, 0x00,
+                                      0x35, 5, 0x19, 0x00, 0x03, 0x08, BT_AA_HSP_CHANNEL};
+static const uint8_t A_HSP_PROFILE[] = {0x35, 8, 0x35, 6, 0x19, 0x11, 0x08, 0x09, 0x01, 0x02};
+static const uint8_t A_HSP_NAME[] = {0x25, 7, 'H', 'e', 'a', 'd', 's', 'e', 't'};
+static const struct attr HSP_ATTRS[] = {
+    A(0x0001, A_HSP_CLASS), A(0x0004, A_HSP_PROTO), A(0x0005, A_BROWSE),
+    A(0x0009, A_HSP_PROFILE), A(0x0100, A_HSP_NAME),
+};
+#endif
+
 /* Is attribute id in the request's AttributeIDList (uint16 ids and uint32 ranges)? */
 static int attr_wanted(const struct elem *ids, uint16_t id)
 {
@@ -159,6 +184,12 @@ static size_t build_record(int r, const struct elem *ids, uint8_t *out,
         generic_proto[sizeof(generic_proto) - 1] = service->channel;
         a = generic_attrs;
         n = sizeof(generic_attrs) / sizeof(generic_attrs[0]);
+#ifdef CIC_AA_HEADSET_TRIGGER
+        if (r == 1) {
+            a = HSP_ATTRS;
+            n = sizeof(HSP_ATTRS) / sizeof(HSP_ATTRS[0]);
+        }
+#endif
     }
     size_t o = 2;
     if (attr_wanted(ids, 0x0000)) { /* ServiceRecordHandle */
@@ -202,6 +233,12 @@ static int record_matches(int r, const struct elem *pattern,
             u = ((uint32_t)get_be16(e.data) << 16) | get_be16(e.data + 2);
         else
             is_short = 0;
+#ifdef CIC_AA_HEADSET_TRIGGER
+        if (service && r == 1)
+            ok = is_short && (u == 0x1108 || u == 0x1131 || u == 0x1203 ||
+                              u == 0x0100 || u == 0x0003 || u == 0x1002);
+        else
+#endif
         if (service)
             ok = (e.len == 16 && memcmp(e.data, service->uuid, 16) == 0) ||
                  (is_short && (u == 0x0100 || u == 0x0003 || u == 0x1002));
@@ -233,6 +270,10 @@ static size_t sdp_server(const uint8_t *req, size_t req_len, uint8_t *out, size_
     uint8_t list[640];
     size_t list_len = 0, o = 0, n;
     int records = service ? 1 : RECORDS;
+#ifdef CIC_AA_HEADSET_TRIGGER
+    if (bt_sdp_aa_trigger(service))
+        records = 2;
+#endif
 
     if (!req || !out || req_len < 5 || out_cap < 64)
         return 0;
@@ -376,6 +417,15 @@ size_t bt_sdp_service_eir(const struct bt_sdp_service *service, uint8_t *out, si
     out[1] = 0x07; /* Complete List of 128-bit Service Class UUIDs */
     for (i = 0; i < 16; ++i)
         out[2 + i] = service->uuid[15 - i];
+#ifdef CIC_AA_HEADSET_TRIGGER
+    if (bt_sdp_aa_trigger(service)) {
+        static const uint8_t headset_eir[] = {7, 0x03, 0x08, 0x11, 0x31, 0x11, 0x03, 0x12};
+        if (out_cap >= 18 + sizeof(headset_eir)) {
+            memcpy(out + 18, headset_eir, sizeof(headset_eir));
+            return 18 + sizeof(headset_eir);
+        }
+    }
+#endif
     return 18;
 }
 
@@ -473,3 +523,82 @@ int bt_sdp_client_parse_rfcomm_ch(const uint8_t *rsp, size_t rsp_len)
         return -1;
     return scan_rfcomm_ch(rsp + 7, list_bytes);
 }
+
+#ifdef CIC_AA_HEADSET_TRIGGER
+size_t bt_sdp_client_build_hsp_ag_req(uint16_t tid, uint8_t *out, size_t out_cap)
+{
+    static const uint8_t params[] = {
+        0x35, 3, 0x19, 0x11, 0x12, /* Headset Audio Gateway */
+        0x02, 0x00,                /* at most 512 attribute bytes */
+        0x35, 3, 0x09, 0x00, 0x04, /* ProtocolDescriptorList only */
+        0x00,                      /* no continuation */
+    };
+    if (!out || out_cap < 5 + sizeof(params))
+        return 0;
+    out[0] = SDP_SERVICE_SEARCH_ATTR_REQ;
+    put_be16(out + 1, tid);
+    put_be16(out + 3, (uint16_t)sizeof(params));
+    memcpy(out + 5, params, sizeof(params));
+    return 5 + sizeof(params);
+}
+
+/* Consume one well-formed sequence from a bounded parent, without recursing
+ * through unknown attributes looking for an RFCOMM channel. */
+static int hsp_take_sequence(struct elem *parent, struct elem *seq)
+{
+    size_t n;
+    if (!parent->len || (parent->data[0] != 0x35 && parent->data[0] != 0x36))
+        return 0;
+    n = elem_read(parent->data, parent->len, seq);
+    if (!n)
+        return 0;
+    parent->data += n;
+    parent->len -= n;
+    return 1;
+}
+
+/* Accept the short, 32-bit and Bluetooth-base 128-bit forms of a protocol UUID. */
+static int hsp_take_uuid(struct elem *descriptor, uint16_t uuid)
+{
+    static const uint8_t base[12] = {0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0x80, 0x5f, 0x9b, 0x34, 0xfb};
+    struct elem value;
+    size_t n = elem_read(descriptor->data, descriptor->len, &value);
+    if (!n || (descriptor->data[0] != 0x19 && descriptor->data[0] != 0x1a &&
+               descriptor->data[0] != 0x1c))
+        return 0;
+    if (value.len == 2) {
+        if (get_be16(value.data) != uuid)
+            return 0;
+    } else if (get_be16(value.data) != 0 || get_be16(value.data + 2) != uuid ||
+               (value.len == 16 && memcmp(value.data + 4, base, sizeof(base)) != 0))
+        return 0;
+    descriptor->data += n;
+    descriptor->len -= n;
+    return 1;
+}
+
+int bt_sdp_client_parse_hsp_ag(const uint8_t *rsp, size_t len, uint16_t tid)
+{
+    struct elem data, records, record, protocols, l2cap, rfcomm;
+    uint8_t channel;
+    if (!rsp || len < 8 || rsp[0] != SDP_SERVICE_SEARCH_ATTR_RSP || get_be16(rsp + 1) != tid ||
+        get_be16(rsp + 3) != len - 5 || get_be16(rsp + 5) != len - 8 ||
+        len - 8 > 512 || rsp[len - 1] != 0)
+        return -1;
+    data.data = rsp + 7;
+    data.len = len - 8;
+    if (!hsp_take_sequence(&data, &records) || data.len ||
+        !hsp_take_sequence(&records, &record) || records.len ||
+        record.len < 3 || record.data[0] != 0x09 || get_be16(record.data + 1) != 0x0004)
+        return -1;
+    record.data += 3;
+    record.len -= 3;
+    if (!hsp_take_sequence(&record, &protocols) || record.len ||
+        !hsp_take_sequence(&protocols, &l2cap) || !hsp_take_uuid(&l2cap, 0x0100) || l2cap.len ||
+        !hsp_take_sequence(&protocols, &rfcomm) || protocols.len ||
+        !hsp_take_uuid(&rfcomm, 0x0003) || rfcomm.len != 2 || rfcomm.data[0] != 0x08)
+        return -1;
+    channel = rfcomm.data[1];
+    return channel >= 1 && channel <= 30 ? channel : -1;
+}
+#endif

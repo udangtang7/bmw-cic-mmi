@@ -53,6 +53,8 @@ def build(a):
             for i,source in enumerate(sources):
                 obj=w/f"{i}.o"
                 extra=["-Wno-unused-parameter","-Wno-unused-variable"] if "third_party/lwip" in str(source) else []
+                if a.single_dongle and name.endswith("provider"):
+                    extra+=["-DCIC_AA_HEADSET_TRIGGER"]
                 if name.endswith("supervisor"):
                     extra+=["-DCIC_RADIO_SEEDED_ENTROPY","-DMBEDTLS_SHA256_C"]
                 run(a.cc,*flags,*extra,"-c",source,"-o",obj);objs.append(obj)
@@ -101,6 +103,8 @@ def build(a):
             syms=symbols(a.prefix,exe,False,False)
             expected=({"cp_radio_start","cp_radio_ipc_attach","cp_projection_listener_open",
                        "rtl8821c_start_ap","bt_stack_start_service","lwip_socket"} if name.endswith("provider") else ({"main","bt_pair_run","bt_pair_store_new"} if name.endswith("pair") else {"main"}))
+            if a.single_dongle and name.endswith("provider"):
+                expected.update(("bt_rfcomm_create_aa_trigger", "bt_sdp_client_parse_hsp_ag"))
             if not expected<=syms:raise ValueError("missing program implementation")
             if {"cicplay_start","cp_ctrl_start"}&syms:raise ValueError("legacy radio owner linked")
             libs=[a.libc]+[p for p in (a.socket_lib,a.usb_lib) if p]
@@ -119,12 +123,13 @@ def build(a):
         for name in programs:
             p=t/(name+".experimental");(a.out/p.name).write_bytes(p.read_bytes())
         report={"status":"EXPERIMENTAL_NOT_FOR_DEPLOYMENT","target_runtime_verified":False,
-                "libc_sha256":libc["sha256"],"programs":result}
+                "aa_headset_trigger":a.single_dongle,"libc_sha256":libc["sha256"],"programs":result}
         (a.out/"abi-report.json").write_text(json.dumps(report,indent=2)+"\n")
         print(json.dumps(report,indent=2))
 
 if __name__=="__main__":
     p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--single-dongle",action="store_true",help="Opt in to AA channel 8 and HSP control in the radio provider")
     p.add_argument("--cc",default="sh4-linux-gnu-gcc")
     p.add_argument("--prefix",default="sh4-linux-gnu-")
     p.add_argument("--libc",type=Path,required=True)

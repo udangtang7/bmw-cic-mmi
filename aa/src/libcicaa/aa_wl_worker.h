@@ -6,7 +6,7 @@
  * clock returns monotonic ms modulo 2^32; guard confirms local authorization.
  * Caller owns transport, must bound its send timeout, and close it on failure.
  * No global state, Bluetooth stack, AP, or projection connection here.
- * Returns 1 after both phone status confirmations, -1 otherwise.
+ * Returns 1 after the configured phone status exchange, -1 otherwise.
  * Neither credentials nor raw phone messages are logged. */
 int aa_wl_run(aa_transport_t *, const struct aa_wl_config *,
               uint32_t (*clock_ms)(void *), int (*guard)(void *), void *,

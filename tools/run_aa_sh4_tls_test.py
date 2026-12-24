@@ -14,15 +14,17 @@ def main():
     p.add_argument("--cc",default="sh4-linux-gnu-gcc")
     p.add_argument("--qemu",default="qemu-sh4")
     p.add_argument("--worker",action="store_true",help="Exercise actual wireless worker and IPC over local sockets")
+    p.add_argument("--single-dongle",action="store_true",help="Run the switch worker with direct post-info connect status")
     p.add_argument("--mbedtls",type=Path,default=ROOT/"aa/third_party/mbedtls")
     a=p.parse_args()
+    if a.single_dongle and not a.worker: p.error("--single-dongle requires --worker")
     m=a.mbedtls.resolve()
     with tempfile.TemporaryDirectory() as td:
         t=Path(td)
         # Match the production AA TLS source patch; do not modify submodule.
         patch=ROOT/"aa/patches/mbedtls-3.6.7-x509-utc-offset.patch"
         with (t/"x509.c").open("wb") as f:
-            subprocess.run(["patch","-s","-o","-",str(m/"library/x509.c"),str(patch)],stdout=f,check=True)
+            subprocess.run(["patch","-s","-o","-",str(m/"library/x509.c"),str(patch)],cwd=t,stdout=f,check=True)
         sources=[t/"x509.c" if f.name=="x509.c" else f for f in sorted((m/"library").glob("*.c"))
                  if f.name not in ("net_sockets.c","timing.c")]
         sources += [A/"aa_core.c",A/"aa_video.c",A/"aa_video_native.c",ROOT/"tools/portable-core/test_aa_tls.c"]
@@ -34,6 +36,9 @@ def main():
                       '-I'+str(ROOT/"shared")]
             sources += [A/(n+".c") for n in ("cicaa","aa_radio_launcher","aa_radio_runtime",
                         "aa_radio_projection","aa_radio_ipc","aa_tcp","aa_wl_worker","aa_wl_bootstrap")]
+        if a.single_dongle:
+            flags += ["-DCIC_SINGLE_DONGLE"]
+            sources += [A/"aa_pair_ui.c"]
         def compile_one(pair):
             i,src=pair;obj=t/f"{i}.o"
             subprocess.run([a.cc,*flags,"-c",str(src),"-o",str(obj)],check=True)
